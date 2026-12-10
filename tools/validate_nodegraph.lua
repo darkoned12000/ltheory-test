@@ -920,9 +920,9 @@ do
   _G.__input.mouse = { x = 500, y = 500 }
   _G.__input.down = true
   g:onInput({ dt = 0.016 })
-  ok(g.focus == station.id and g.pos.x == 0 and g.pos.y == -170
+  ok(g.focus == station.id and g.pos.x == 0 and g.pos.y == 0
     and g.follow == nil and g.targetZoom == nil,
-    'Holo click selects and centres without classic world zoom/follow')
+    'Holo click selects without re-centring the camera')
 
   _G.__input.mouse = { x = 560, y = 500 }
   g:onInput({ dt = 0.016 })

@@ -144,6 +144,9 @@ end
 
 function Provider.Enrich (node, player)
   if not node or not node.entity then return node end
+  -- Provider-authored info (the Ship View) is authoritative: do not replace
+  -- it with the generic target readout just because a mesh exists.
+  if node.info and node.info.authoritative then return node end
   node.info = Provider.Info(node, player)
   node.actions = Provider.Actions(node, player)
   return node

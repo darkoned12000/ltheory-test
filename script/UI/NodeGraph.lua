@@ -193,7 +193,7 @@ function NodeGraph:seedFromSystem ()
           r = u.r or 1,
           major = u.major,
           current = u.current or false,
-          color = self:nodeColor(e, u),
+          color = u.color or self:nodeColor(e, u),
           label = nil,
         }
         if u.major then n.label = u.label or (e and Util.resolveLabel(e)) end
@@ -207,7 +207,7 @@ function NodeGraph:seedFromSystem ()
         if not n.manual then n.tx, n.ty = u.x, u.y end
         n.major = u.major or (e == self.focusEntity)
         n.current = u.current or false
-        n.color = self:nodeColor(e, u)
+        n.color = u.color or self:nodeColor(e, u)
         -- Promoted late: a node must never be a ring without a label.
         if n.major and not n.label then
           n.label = u.label or (e and Util.resolveLabel(e))
@@ -220,6 +220,7 @@ function NodeGraph:seedFromSystem ()
         else n.drillable = self.provider.drillable(e) end
       end
       if u.contextId then n.contextId = u.contextId end
+      if u.filter then n.filter = u.filter end
       if u.layout then n.layout = u.layout end
       if u.layoutX then n.layoutX = u.layoutX end
       if u.layoutY then n.layoutY = u.layoutY end
@@ -609,7 +610,7 @@ end
 
 function NodeGraph:drillOut ()
   if #self.stack == 0 then
-    if self.visualMode == 'holo' and not self.galaxyLevel then
+    if self.visualMode == 'holo' and not self.galaxyLevel and self.profile.hasGalaxyLevel then
       self:setGalaxyLevel(true)
       return true
     end
@@ -881,7 +882,7 @@ end
 -- draw, hit-testing and edge drawing, so they cannot disagree.
 function NodeGraph:isHidden (n)
   local cat = (n and n.cat) or 'rock'
-  return ViewProfile.hiddenFor(self.profile, self.filter, cat)
+  return ViewProfile.hiddenFor(self.profile, self.filter, cat, n)
 end
 
 -- Whether edges are currently filtered out. Profiles without an edge filter
@@ -1553,7 +1554,16 @@ function NodeGraph:showSelectionInfo (node)
 end
 
 function NodeGraph:onHoloAction (action, node)
-  if action.id == 'drill' then
+  if action.id == 'inspect' then
+    -- Inspect selects and explains; it never moves the camera. The level is
+    -- fitted once on entry, and the player may have dragged or rotated the
+    -- view since -- snapping the node to centre would undo that.
+    self.focus = node.id
+    self:refreshHoloInfo()
+    local message = 'Inspecting ' .. tostring(node.label or node.id)
+    if self.holoInfoPanel then self.holoInfoPanel:setStatus(message) end
+    return true, message
+  elseif action.id == 'drill' then
     local live = node and self.nodes[node.id] or node
     return self:tryDrill(live)
   elseif action.id == 'unpack' then
@@ -1577,22 +1587,11 @@ local function hasWidgetFocus (state, target)
 end
 
 function NodeGraph:onInput (state)
-  if self.holoInfoPanel and hasWidgetFocus(state, self.holoInfoPanel) then return end
-  -- Arrows only (no WASD): as an in-game overlay the ship owns WASD, and
-  -- panning the map must never fly the ship. Standalone SystemMap keeps WASD
-  -- because nothing else is listening there.
   local dt = math.max(1e-6, state.dt)
 
-  -- V (the galaxy level) is handled by the HUD, which runs whether or not
-  -- the map is open -- so it is NOT handled here as well, or the level would
-  -- toggle twice while the map is up.
-
-  local pan = kPanSpeed * dt / self.zoom
-  self.pos.x = self.pos.x + pan * (
-    Input.GetValue(Button.Keyboard.Right) - Input.GetValue(Button.Keyboard.Left))
-  self.pos.y = self.pos.y + pan * (
-    Input.GetValue(Button.Keyboard.Down) - Input.GetValue(Button.Keyboard.Up))
-
+  -- View-level shortcuts first: filters and layout are not panel actions, so
+  -- they keep working even while the info panel has focus.
+  --
   -- Category filters (F1 ships / F2 rocks / F3 places / F4 routes). The
   -- plain F6/F7 belong to QUICKSAVE/QUICKLOAD (the old game's keys), so the
   -- map's filters sit lower on the cluster; F5 is the engine Reload binding.
@@ -1606,12 +1605,32 @@ function NodeGraph:onInput (state)
   -- cached and eased, so switching re-places smoothly rather than snapping.
   if self.visualMode == 'holo' and Input.GetPressed(Button.Keyboard.Tab) then
     local cycle = { 'spatial', 'radial', 'cardinal', 'rectilinear', 'spiral' }
+    -- Start from what is on screen: the chosen layout, or the context's own
+    -- default when Tab has not been used yet. Starting from 'spatial' made
+    -- the first Tab a no-op in a context that was already radial.
+    local current = self.holoLayout or self.profile:contextLayout(self)
     local index = 1
     for i = 1, #cycle do
-      if cycle[i] == (self.holoLayout or 'spatial') then index = i % #cycle + 1; break end
+      if cycle[i] == current then index = i % #cycle + 1; break end
     end
     self.holoLayout = cycle[index]
   end
+
+  if self.holoInfoPanel and hasWidgetFocus(state, self.holoInfoPanel) then return end
+  -- Arrows only (no WASD): as an in-game overlay the ship owns WASD, and
+  -- panning the map must never fly the ship. Standalone SystemMap keeps WASD
+  -- because nothing else is listening there.
+
+  -- V (the galaxy level) is handled by the HUD, which runs whether or not
+  -- the map is open -- so it is NOT handled here as well, or the level would
+  -- toggle twice while the map is up.
+
+  local pan = kPanSpeed * dt / self.zoom
+  self.pos.x = self.pos.x + pan * (
+    Input.GetValue(Button.Keyboard.Right) - Input.GetValue(Button.Keyboard.Left))
+  self.pos.y = self.pos.y + pan * (
+    Input.GetValue(Button.Keyboard.Down) - Input.GetValue(Button.Keyboard.Up))
+
   -- Home = recentre on YOU; End = re-fit the whole level.
   if Input.GetPressed(Button.Keyboard.Home) then self:centerOnPlayer() end
   if Input.GetPressed(Button.Keyboard.End) then self:refit() end
@@ -1715,11 +1734,9 @@ function NodeGraph:onInput (state)
           self._lastClick = nil
         else
           if self.visualMode == 'holo' then
-            -- Holo selection centres on the visual constellation slot. It does
-            -- not drag the live entity or apply the classic world-radius zoom.
-            local layout = self.holoView.getLayoutPosition
-              and self.holoView:getLayoutPosition(dn.id)
-            if layout then self.pos.x, self.pos.y = layout.x, layout.y end
+            -- No snap on selection: the view is fitted once when a level is
+            -- entered, and after that the player owns the camera (drag,
+            -- rotate, pan). Clicking a node only selects it.
             self.follow, self.targetZoom = nil, nil
           else
             -- Centre the camera on the node. pos is WORLD space and linear, so
@@ -1788,6 +1805,17 @@ function NodeGraph:onInput (state)
   self._wasDown = down
 end
 
+-- A compact view keeps the game visible around it: size to a fraction of the
+-- parent and let align centre it. Full-screen views keep the old behavior.
+function NodeGraph:onLayoutSize ()
+  local scale = self.viewScale
+  local parent = self.parent
+  if scale and parent and parent.sx and parent.sy then
+    self.desiredSX = parent.sx * scale
+    self.desiredSY = parent.sy * scale
+  end
+end
+
 function NodeGraph.Create (system, opts)
   local self = setmetatable(Window('Node Graph', false), NodeGraph)
   self:setStretch(1, 1)
@@ -1820,6 +1848,13 @@ function NodeGraph.Create (system, opts)
   self.profile = o.profile or ViewProfile.Map()
   self.filter = ViewProfile.defaultFilter(self.profile)
   self.edgeFilter = self.profile.edgeFilter
+  -- A compact view draws into a centred fraction of the screen instead of
+  -- covering it, so the game stays visible behind the instrument.
+  self.viewScale = o.viewScale or self.profile.viewScale
+  if self.viewScale then
+    self:setStretch(0, 0)
+    self:setAlign(0.5, 0.5)
+  end
   self.inspector = Inspector.Create(self)
   self.visualMode = o.visualMode or 'classic'
   self.commands = o.commands

@@ -1,6 +1,6 @@
 # Limit Theory Reboot: Node UI Part 3 — Ship View and Interaction View
 
-**Status:** Phase 0 (profile refactor) implemented on `nodeui3`; Phases 1–5 are proposals.
+**Status:** Phases 0–1 implemented on `nodeui3`, with the Ship View inventory, damage indicator and compact/translucent presentation from Phase 2 already in place; Phases 2–5 are proposals.
 **Date:** 2026-12-10.
 **Builds on:** `docs/ltheory-node-ui.md` (the node UI thesis) and
 `docs/ltheory-nodeui-part2.md` (the demo, the live F10 map, the provider
@@ -208,6 +208,17 @@ entirely.
 - Useful while flying and while docked; actions are gated by context and range.
 - Extensible: skills, missions, relations and bases appear as new contexts
   without changing the widget.
+- A compact, translucent instrument (72% of the screen by default), not a
+  full-screen takeover: the world remains visible around and through it. **The
+  world is not paused** while the view is open; player thrust, turrets and HUD
+  actions are blocked so browsing is safe, but NPC ships and the simulation
+  keep running. While a view owns input the HUD actively releases thrust and
+  turret fire (rather than merely skipping the read) and latches the fire
+  trigger until it is released, so the click that selects a node or closes
+  the view can never become a shot.
+- The camera is fitted once when a level is entered; selecting a node only
+  selects it (and opens its info), so a dragged, tilted or panned view is never
+  snapped back to centre under the player.
 
 ### 4.2 Context tree
 
@@ -657,6 +668,17 @@ Deliver: `ShipProvider` with Systems and Status contexts; spatial layout over
 sockets; module info cards and mesh previews; filter for systems.
 Acceptance: module count, tiers, DPS and thrust match `ShipEquipment`; no
 mutations; under the node budget.
+
+**Implemented on `nodeui3`:** `script/UI/ShipProvider.lua` (virtual ship root,
+Systems, Status and Inventory contexts, hull/module/empty-hardpoint nodes at
+their real socket positions, cargo grouped by commodity type, live status
+stats), `UI.ViewProfile.Ship()`, the `I`-toggled second NodeGraph instance
+(mutually exclusive with F10), a compact translucent presentation, damage
+coloring that rolls hull/shield/module health into the Status node,
+authoritative provider info in `HoloInfoPanel`, and
+`tools/validate_ship_provider.lua` plus the headless `PHX_SHIPVIEW_TEST`
+integration. Module counts, equipment tiers, DPS and thrust are read from the
+live ship and `ShipEquipment`; the view is strictly read-only.
 
 ### Phase 2 — Ship View, cargo and character
 

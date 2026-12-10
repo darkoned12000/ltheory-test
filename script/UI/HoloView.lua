@@ -49,15 +49,10 @@ local function idHash (id)
 end
 
 
-local function isShip (node)
-  local e = node.entity
-  return node.cat == 'ship' or (e and e.hasSockets and e:hasSockets())
-end
-
-local function semanticRadius (node, owner)
+local function semanticRadius (profile, node, owner)
   if node.cat == 'sector' then return node.current and 24 or 18 end
   if owner.focusEntity ~= nil and node.entity == owner.focusEntity then return 16 end
-  if isShip(node) then return 12 end
+  if profile:isShipNode(owner, node) then return 12 end
   if node.cat == 'station' then return node.isContext and 20 or 16 end
   if node.cat == 'jumpgate' then return 16 end
   if node.cat == 'gatefar' then return 10 end
@@ -159,7 +154,7 @@ function View:update (owner, dt)
     elseif layer == 'graph' then
       major[#major + 1] = n
       majorIds[id] = true
-      if isShip(n) then
+      if self.profile:isShipNode(owner, n) then
         -- Ships are a separate, free-roaming layer: their live positions
         -- never take part in the place layout (that is what used to shove
         -- stations around as escorts flew by).
@@ -186,9 +181,10 @@ function View:update (owner, dt)
     local vis = { id = node.id, data = node, wx = wx, wy = wy, wz = wz,
       x = 0, y = 0, z = 0, tx = 0, ty = 0, tz = 0,
       layoutX = 0, layoutY = 0, layoutZ = 0,
+      shape = ViewProfile.shape(self.profile, node.cat),
       scale = 1, targetScale = 1,
       isPlayer = owner.focusEntity ~= nil and node.entity == owner.focusEntity,
-      isShip = shipIds[node.id] == true, radius = semanticRadius(node, owner) }
+      isShip = shipIds[node.id] == true, radius = semanticRadius(self.profile, node, owner) }
     if vis.isPlayer then vis.color = PLAYER_COLOR
     elseif vis.isShip then vis.color = SHIP_COLOR end
     local entity = node.entity
@@ -201,7 +197,7 @@ function View:update (owner, dt)
       end
       vis.moons = moons
     end
-    self.profile:decorate(self, vis, node, owner)
+    self.profile.decorate(self, vis, node, owner)
     if node.drillable then
       vis.previewSource = previewSource(node)
       vis.previews = HoloLayout.previewOffsets(vis.previewSource, previewBudget(cam.zoom))
@@ -237,9 +233,11 @@ function View:update (owner, dt)
     end
     -- Minimum separation for the PLACES only: rings and labels must not
     -- stack, and the hub is an obstacle so nothing swallows the centre.
+    local hubRadius = self.profile:makesHub(owner)
+      and self.profile:hubRadius(owner) * layoutScale or 0
     HoloLayout.separate(placeNodes, {
       gap = 70,
-      hubRadius = owner.galaxyLevel and 0 or 26 * layoutScale,
+      hubRadius = hubRadius,
     })
     self.layout = {}
     for i = 1, #placeNodes do
@@ -278,7 +276,8 @@ function View:update (owner, dt)
   local activeNodes = {}
   for i = 1, #major do activeNodes[i] = visual(major[i]) end
   local easeK = 1 - math.exp(-14 * (dt or 0.016))
-  local hubClear = (owner.galaxyLevel and 0 or 26) * layoutScale
+  local hubClear = self.profile:makesHub(owner)
+    and self.profile:hubRadius(owner) * layoutScale or 0
   local targets, shipLayer = {}, {}
   for i = 1, #activeNodes do
     local vis = activeNodes[i]
@@ -465,6 +464,9 @@ function View:update (owner, dt)
   self.state = {
     getRectGlobal = function () return owner:getRectGlobal() end,
     cam = cam, context = owner.context, contextLabel = self.profile:contextLabel(owner), stack = owner.stack,
+    title = self.profile.title, showTitle = self.profile.showTitle == true,
+    hints = self.profile.hints,
+    backgroundAlpha = self.profile.backgroundAlpha or 1,
     layoutMode = layoutMode, hubVis = hub, parentVis = parent,
     activeNodes = activeNodes, explicitEdges = edges, field = self.field, route = route,
     allowHubSpokes = not owner.galaxyLevel and #edges == 0,

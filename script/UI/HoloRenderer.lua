@@ -245,7 +245,9 @@ function Renderer:draw (graph, focus, active)
   local fontScale = self.fontScale or 1
   ClipRect.PushCombined(vx, vy, vsx, vsy)
 
-  DrawEx.Panel(vx, vy, vsx, vsy, { r = 0.01, g = 0.02, b = 0.05, a = 1.0 }, 1.0)
+  local bgAlpha = graph.backgroundAlpha or 1
+  DrawEx.Panel(vx, vy, vsx, vsy,
+    { r = 0.01, g = 0.02, b = 0.05, a = bgAlpha }, bgAlpha)
 
   if self.showStars then
     for i = 1, 72 do
@@ -329,7 +331,7 @@ function Renderer:draw (graph, focus, active)
   if hub then byId.__hub = hub end
   local activeBeams = 0
 
-  local function beam (ax, ay, bx, by, hot, kind)
+  local function beam (ax, ay, bx, by, hot, kind, tint)
     if not ax or not bx then return end
     local cx1, cy1, cx2, cy2 = clipSegment(ax, ay, bx, by,
       vx, vy, vx + vsx, vy + vsy)
@@ -338,6 +340,7 @@ function Renderer:draw (graph, focus, active)
     if kind == 'warp' then color = WARP
     elseif kind == 'lane' then color = LANE
     elseif kind == 'trade' then color = TRADE end
+    if tint then color = tint end
     if hot and activeBeams < MAX_ACTIVE_BEAMS
       and activeBeam(self.shader, time, cx1, cy1, cx2, cy2, color, 1, 2.0) then
       activeBeams = activeBeams + 1
@@ -361,7 +364,7 @@ function Renderer:draw (graph, focus, active)
       if a and b and visible(a, vx, vy, vsx, vsy, 80) and visible(b, vx, vy, vsx, vsy, 80) then
         local hot = graph.hoveredId == aId or graph.hoveredId == bId
           or graph.selectedId == aId or graph.selectedId == bId
-        beam(a._sx, a._sy, b._sx, b._sy, hot, edge.kind)
+        beam(a._sx, a._sy, b._sx, b._sy, hot, edge.kind, edge.color)
       end
     end
   elseif hub and hub._sx and graph.allowHubSpokes ~= false then
@@ -440,6 +443,15 @@ function Renderer:draw (graph, focus, active)
               node._sy + math.sin(angle) * node._sr * 0.95,
               math.max(1.6, node._sr * 0.12), PLANET_MOON, 2)
           end
+        elseif node.shape == 'planet' then
+          ring(node._sx, node._sy, node._sr, color)
+          softDot(node._sx, node._sy, math.max(5, node._sr * 0.9), PLANET_CORE)
+        elseif node.shape == 'diamond' then
+          diamond(node._sx, node._sy, math.max(4, node._sr * 0.75), color)
+          softDot(node._sx, node._sy, 4, color)
+        elseif node.shape == 'dot' then
+          ring(node._sx, node._sy, math.max(2, node._sr * 0.5), color, 2)
+          softDot(node._sx, node._sy, math.max(3, node._sr * 0.5), color)
         else
           ring(node._sx, node._sy, node._sr, color)
           ring(node._sx, node._sy, math.max(1.5, node._sr * 0.28), HUB, 2)
@@ -584,13 +596,19 @@ function Renderer:draw (graph, focus, active)
     end
   end
 
+  local pathY = vy + 16
+  if graph.showTitle and graph.title then
+    DrawEx.TextAlpha('Exo2Bold', tostring(graph.title), fontSize(18, fontScale),
+      vx + 20, vy + 12, vsx - 40, 24, 0.85, 0.95, 1.0, 1.0, 0, 0)
+    pathY = vy + 40
+  end
   local path = { graph.contextLabel or contextName(graph.context, 'Universe') }
   for i = #graph.stack, 1, -1 do
     local entry = graph.stack[i]
     table.insert(path, 1, entry.contextLabel or contextName(entry.context or entry.node, 'Context'))
   end
   DrawEx.TextAlpha('Share', table.concat(path, '  >  '), fontSize(14, fontScale),
-    vx + 20, vy + 16, 700, 20, 0.75, 0.92, 1.0, 0.9, 0, 0)
+    vx + 20, pathY, 700, 20, 0.75, 0.92, 1.0, 0.9, 0, 0)
   local rightInset = graph.infoPanelOpen and 340 or 0
   DrawEx.TextAlpha('Share', string.format('Layout: %s   Tilt: %.0f deg   Zoom: %.2f',
     string.upper(graph.layoutMode), math.deg(graph.cam.pitch), graph.cam.zoom),
@@ -604,7 +622,8 @@ function Renderer:draw (graph, focus, active)
   if graph.mock then
     hint = '[Click/Enter/A] Drill   [RMB/Backspace/X1/B] Back   [MMB] Pan   [Wheel] Zoom   [Arrows/RMB] Tilt   [F1/F2/F3] 0/15/25 deg   [Tab] Layout'
   else
-    hint = '[Click/Enter] Select/Drill   [RMB drag] Tilt   [RMB] Back   [MMB] Pan   [Wheel] Zoom   [Tab] Layout   [F1-F4] Filters'
+    hint = graph.hints
+      or '[Click/Enter] Select/Drill   [RMB drag] Tilt   [RMB] Back   [MMB] Pan   [Wheel] Zoom   [Tab] Layout   [F1-F4] Filters'
   end
   DrawEx.TextAlpha('Share', hint,
     fontSize(13, fontScale), vx + 20, vy + vsy - 30, vsx - 40, 18,

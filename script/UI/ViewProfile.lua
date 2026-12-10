@@ -12,7 +12,7 @@ local ViewProfile = {}
 
 local HOOKS = {
   'contextKey', 'extent', 'origin', 'contextLayout', 'contextLabel',
-  'makesHub', 'hubRadius', 'include', 'decorate', 'allowsField',
+  'makesHub', 'hubRadius', 'include', 'decorate', 'allowsField', 'isShipNode',
 }
 
 -- Generic fallbacks so a minimal profile still drives the Holo adapter.
@@ -31,6 +31,7 @@ local DEFAULTS = {
     return { x = 0, y = 0, z = 0 }
   end,
   contextLayout = function (_, owner)
+    if owner.holoLayout then return owner.holoLayout end
     local ctx = owner.context or {}
     return ctx.layout or ctx.childLayout or 'radial'
   end,
@@ -46,6 +47,15 @@ local DEFAULTS = {
     if owner.isHidden and owner:isHidden(node) then return nil end
     if node.cat == 'rock' then return 'field' end
     return 'graph'
+  end,
+  -- Is this node a free-roaming SHIP marker (placed from live world
+  -- positions, outside the place layout, no topology line) rather than a
+  -- place in the constellation? The map's ships are; the Ship View's hull is
+  -- a place -- it is the centre of its own schematic.
+  isShipNode = function (_, owner, node)
+    local e = node.entity
+    return node.cat == 'ship' or (e ~= nil and e.hasSockets ~= nil and e:hasSockets())
+      or false
   end,
   decorate = function () end,
   allowsField = function () return false end,
@@ -71,6 +81,7 @@ end
 --     contextKey(owner), extent(owner), origin(owner), contextLayout(owner),
 --     contextLabel(owner), makesHub(owner), hubRadius(owner),
 --     include(owner, node) -> 'graph'|'field'|nil,
+--     isShipNode(owner, node) -> boolean,
 --     decorate(view, vis, node, owner), allowsField(owner)
 function ViewProfile.Create (spec)
   spec = spec or {}
@@ -87,6 +98,10 @@ function ViewProfile.Create (spec)
     colorFor = spec.colorFor,
     shapeFor = spec.shapeFor,
     layout = spec.layout,
+    hasGalaxyLevel = spec.hasGalaxyLevel == true,
+    viewScale = spec.viewScale,
+    backgroundAlpha = spec.backgroundAlpha,
+    showTitle = spec.showTitle == true,
     onAction = spec.onAction,
   }
   self.categoryById = indexBy(self.categories, 'id')
@@ -109,9 +124,9 @@ end
 
 -- Whether a node category is currently hidden by the profile's filters.
 -- A category the profile does not map is always visible.
-function ViewProfile.hiddenFor (profile, filters, cat)
+function ViewProfile.hiddenFor (profile, filters, cat, node)
   if not (profile and filters) then return false end
-  local id = profile.filterFor and profile.filterFor(cat) or nil
+  local id = (node and node.filter) or (profile.filterFor and profile.filterFor(cat)) or nil
   if not id then return false end
   return filters[id] == false
 end
@@ -156,6 +171,7 @@ function ViewProfile.Map ()
       { id = 'routes', label = 'Routes', key = 'F4', default = true, edges = true },
     },
     edgeFilter = 'routes',
+    hasGalaxyLevel = true,
     filterFor = function (cat)
       if cat == 'ship' then return 'ships' end
       if cat == 'rock' then return 'rocks' end
@@ -264,6 +280,7 @@ function ViewProfile.Logical (opts)
       return ctx.label or ctx.name or 'Context'
     end,
     contextLayout = function (_, owner)
+      if owner.holoLayout then return owner.holoLayout end
       local ctx = owner.context or {}
       return ctx.layout or ctx.childLayout or 'radial'
     end,
@@ -283,6 +300,64 @@ function ViewProfile.Logical (opts)
     include = function (_, owner, node)
       if owner.isHidden and owner:isHidden(node) then return nil end
       return 'graph'
+    end,
+  })
+end
+
+-- The Ship View profile: the player's own ship, systems and status.
+function ViewProfile.Ship ()
+  return ViewProfile.Create({
+    id = 'ship', title = 'Ship Informational View', adapter = 'logical',
+    showTitle = true,
+    hints = '[Click/Enter] Inspect/Drill   [RMB drag] Tilt   [RMB] Back   '
+      .. '[MMB] Pan   [Wheel] Zoom   [Tab] Layout   [F1-F3] Filters',
+    filters = {
+      { id = 'systems', label = 'Systems', key = 'F1', default = true },
+      { id = 'status', label = 'Status', key = 'F2', default = true },
+      { id = 'inventory', label = 'Inventory', key = 'F3', default = true },
+    },
+    filterFor = function (cat)
+      if cat == 'stat' then return 'status' end
+      if cat == 'system' then return nil end
+      if cat == 'cargo' or cat == 'cargoGroup' then return 'inventory' end
+      return 'systems'
+    end,
+    layout = 'radial',
+    hasGalaxyLevel = false,
+    -- Keep the game visible around and through the instrument, but dark
+    -- enough that labels and thin node edges stay readable over a bright
+    -- nebula or a lit planet.
+    viewScale = 0.72,
+    backgroundAlpha = 0.85,
+    -- Every node in this view is part of the one hull schematic -- the hull
+    -- itself included. None is a free-flying ship marker, so the hull joins
+    -- the place layout and its module edges draw instead of being dropped as
+    -- "ship topology".
+    isShipNode = function () return false end,
+    -- The systems context is the hull itself: no separate hub ring on top of
+    -- the ship. The status context keeps a centre to read values around.
+    makesHub = function (_, owner)
+      local ctx = owner.context
+      return not (ctx and ctx.isShipViewContext and ctx.id == 'ship:systems')
+    end,
+    hubRadius = function () return 30 end,
+    -- Size the hull schematic by the ship itself, not by the socket cloud:
+    -- hardpoints sit close to the centre on a big ship and far apart on a
+    -- tiny one, and the separation pass handles the rest.
+    extent = function (_, owner)
+      local provider = owner.provider
+      local ship = provider and provider.ship and provider.ship()
+      if ship and ship.getRadius then
+        local ok, radius = pcall(ship.getRadius, ship)
+        if ok and radius then return radius end
+      end
+      return nil
+    end,
+    decorate = function (_, vis, node)
+      if node.cat == 'hull' then
+        vis.isShip = false
+        vis.shape = 'planet'
+      end
     end,
   })
 end

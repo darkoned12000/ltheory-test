@@ -289,6 +289,54 @@ check('provider context layout is honored instead of a global radial pattern',
 check('contexts without explicit topology retain demo-style containment spokes',
   captured.hubVis ~= nil and captured.allowHubSpokes == true)
 
+-- The Ship View is one hull schematic: the hull is a PLACE at the centre,
+-- not a free-flying ship marker, so its module edges must survive the
+-- ship-topology exclusion that (correctly) applies to the sector map.
+local ViewProfile = require('UI.ViewProfile')
+local shipProfile = ViewProfile.Ship()
+local hullEntity = { id = 'hull', hasSockets = function () return true end,
+  getPos = function () return { x = 0, y = 0, z = 0 } end }
+local systemsContext = { id = 'ship:systems', label = 'Ship Systems',
+  isShipViewContext = true, hasChildren = function () return true end }
+local shipOwner
+shipOwner = {
+  system = systemsContext, context = systemsContext, galaxyLevel = false,
+  nodes = {
+    ['ship:hull'] = { id = 'ship:hull', label = 'Hull', major = true, cat = 'hull',
+      x = 0, y = 0, layoutX = 0, layoutY = 0, layoutZ = 0, r = 20, entity = hullEntity },
+    ['module:a'] = { id = 'module:a', label = 'Turret', major = true, cat = 'module',
+      x = 10, y = -4, layoutX = 10, layoutY = -4, layoutZ = 2, r = 14 },
+  },
+  edges = { { a = 'ship:hull', b = 'module:a', kind = 'solid' } },
+  edgesVisible = function () return true end,
+  stack = {}, focus = 'ship:hull', focusEntity = hullEntity,
+  pos = { x = 0, y = 0 }, zoom = 1, _zFit = 1, holoPitch = 0,
+  filter = { systems = true, status = true, inventory = true },
+  getRectGlobal = function () return 0, 0, 1000, 800 end,
+  isHidden = function (_, n)
+    return ViewProfile.hiddenFor(shipProfile, shipOwner.filter, n.cat, n)
+  end,
+}
+local shipView = HoloView.Create(shipOwner, { profile = shipProfile })
+shipView:update(shipOwner)
+shipView:draw(shipOwner)
+check('ship view keeps the hull in the place layer and draws its module edges',
+  #captured.explicitEdges == 1 and captured.explicitEdges[1].a == 'ship:hull'
+    and captured.explicitEdges[1].b == 'module:a'
+    and byId(captured.activeNodes, 'ship:hull').isShip == false,
+  tostring(#captured.explicitEdges) .. ' edges')
+check('ship view presents its own title and legend',
+  captured.title == 'Ship Informational View' and captured.showTitle == true
+    and captured.hints and captured.hints:find('F1-F3', 1, true) ~= nil,
+  tostring(captured.title))
+shipOwner.filter.systems = false
+shipView:update(shipOwner)
+shipView:draw(shipOwner)
+check('ship filters hide a whole layer, its nodes and its edges',
+  byId(captured.activeNodes, 'ship:hull') == nil and #captured.explicitEdges == 0)
+shipOwner.filter.systems = true
+shipView:update(shipOwner)
+
 local cameraOwner = {
   system = cardinalContext, context = cardinalContext, galaxyLevel = false,
   nodes = {}, edges = {}, stack = {}, focus = nil, focusEntity = nil,

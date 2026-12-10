@@ -656,23 +656,58 @@ function HUD:drawAtmosphereWarning (a)
   UI.DrawEx.PopAlpha()
 end
 
+-- The app, reached through the game view: HUD instances are created by
+-- MasterControl, which never hands them the LTheory instance itself, so
+-- `self.ltheory` alone is nil and any check gated on it is dead. GameView
+-- carries the app.
+function HUD:app ()
+  return self.ltheory or (self.gameView and self.gameView.ltheory)
+end
+
+-- Does a UI view own gameplay input right now? Every modal page (the menu, a
+-- station screen) and every node view (map, ship, interaction) does. One
+-- predicate, read by every control path, so a new view cannot leak ship
+-- controls by forgetting a check.
+function HUD:uiOwnsInput ()
+  local app = self:app()
+  if not app then return false end
+  if app.isNodeViewOpen and app:isNodeViewOpen() then return true end
+  if app.anyScreenOpen and app:anyScreenOpen() then return true end
+  return false
+end
+
+-- Put the ship down while the UI is up. The node views do NOT pause the
+-- world, so the thrust and turret commands we issued last frame stay applied
+-- unless they are cleared here -- and the HUD's input handler returns early
+-- while a view is open, so this is the only place that can clear them.
+--
+-- FIRE IS LATCHED, not just dropped: the click that closes a view (or a
+-- click that lands on a node) is still a held mouse button on the next
+-- frame, and would otherwise become a shot. The latch holds until the
+-- trigger is actually released.
+function HUD:stopShipControls ()
+  if ShipBindings.Fire:get() > 0 then self.fireLatched = true end
+
+  local ship = self.player and self.player:getControlling()
+  if ship and ship.hasThrustController and ship:hasThrustController() then
+    ship:getThrustController():setThrust(0, 0, 0, 0, 0, 0, 0)
+  end
+  if ship and ship.iterSocketsByType then
+    local SocketType = require('Game.SocketKind')
+    for turret in ship:iterSocketsByType(SocketType.Turret) do turret.firing = 0 end
+  end
+  self.aimX = 0
+  self.aimY = 0
+end
+
 function HUD:controlThrust (e)
   if not e:hasThrustController() then return end
   local c = e:getThrustController()
 
-  -- A SCREEN TAKES THE SHIP WITH IT.
-  --
-  -- The UI's input is captured by a modal screen (the canvas's modalFocus
-  -- gives it the mouse and the keyboard), but the ship's thrust is read
-  -- straight from the key bindings here -- it is not part of the UI input
-  -- tree -- so without this the ship would fly on under the menu.
-  --
-  -- This is the one place that check lives, so every screen gets it.
-  local mapOpen = self.ltheory and self.ltheory.nodeGraph
-                  and self.ltheory.nodeGraph:isEnabled()
-  local blocked = mapOpen or (self.ltheory and self.ltheory.anyScreenOpen
-                 and self.ltheory:anyScreenOpen())
-  if blocked then
+  -- The ship's controls are read straight from the key bindings here, not
+  -- through the UI input tree, so a screen or node view has to be asked for
+  -- explicitly. See uiOwnsInput / stopShipControls.
+  if self:uiOwnsInput() then
     c:setThrust(0, 0, 0, 0, 0, 0, 0)
     self.aimX = 0
     self.aimY = 0
@@ -702,11 +737,18 @@ function HUD:controlTurrets (e)
     targetVel = target:getVelocity()
   end
 
-  -- The turrets are the ship's too: a screen (or the map) takes them with it.
-  local screenUp = (self.ltheory and self.ltheory.nodeGraph
-                    and self.ltheory.nodeGraph:isEnabled())
-                    or (self.ltheory and self.ltheory.anyScreenOpen
-                    and self.ltheory:anyScreenOpen())
+  -- The turrets are the ship's too: a screen or node view takes them with it.
+  local screenUp = self:uiOwnsInput()
+  -- A latched trigger is a click the UI already used. Keep the turrets cold
+  -- until the button is released, then resume normally.
+  if self.fireLatched then
+    if ShipBindings.Fire:get() > 0 then
+      local SocketType = require('Game.SocketKind')
+      for turret in e:iterSocketsByType(SocketType.Turret) do turret.firing = 0 end
+      return
+    end
+    self.fireLatched = false
+  end
   local firing   = (not screenUp) and ShipBindings.Fire:get() > 0 and 1 or 0
   local camera   = self.gameView.camera
   -- Reticle/turret parity: mouse aims via cursor (turrets along mouseToRay),
@@ -782,9 +824,13 @@ end
 
 function HUD:onInput (state)
   -- A modal page owns gameplay input. In particular, never start DockAt or
-  -- another action while the menu/popup has paused the world underneath it.
-  if self.ltheory and ((self.ltheory.nodeGraph and self.ltheory.nodeGraph:isEnabled())
-    or (self.ltheory.anyScreenOpen and self.ltheory:anyScreenOpen())) then return end
+  -- another action while the menu/popup has paused the world underneath it --
+  -- and never leave the thrust or the trigger held down while a node view is
+  -- up over a world that keeps running.
+  if self:uiOwnsInput() then
+    self:stopShipControls()
+    return
+  end
   local mp = Input.GetMousePosition()
   local bounds = self.radarBounds
   if bounds and Radar.Contains(bounds.x, bounds.y, bounds.radius + 36, mp.x, mp.y) then
@@ -924,7 +970,7 @@ function HUD:onUpdate (state)
   self.targets:update()
   self.dockables:update()
   self.radarTimer = (self.radarTimer or 0) + state.dt
-  local screenOpen = self.ltheory and self.ltheory:anyScreenOpen()
+  local screenOpen = self:app() and self:app():anyScreenOpen()
   if screenOpen then
     -- Keep the menu/dock screens responsive; refresh immediately on close.
     self.radarTimer = 0.5
@@ -945,6 +991,9 @@ function HUD:onUpdate (state)
     local graph = self.gameView and self.gameView.nodeGraph
     if graph then
       if not graph:isEnabled() then
+        -- One node view owns the screen at a time, exactly as with F10/I.
+        local ship = self.gameView.shipGraph
+        if ship and ship:isEnabled() then ship:disable() end
         graph:toggleEnabled()
         graph:setGalaxyLevel(true)
       else

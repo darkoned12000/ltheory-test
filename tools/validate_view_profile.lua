@@ -93,4 +93,24 @@ check('palette and shape resolve by category',
   ViewProfile.color(painted, 'cargo').r == 1
     and ViewProfile.shape(painted, 'cargo') == 'dot')
 
+local shipProfile = ViewProfile.Ship()
+local hullVis = { isShip = true }
+shipProfile.decorate({}, hullVis, { cat = 'hull' })
+check('ship profile decorates the hull as a planet body',
+  hullVis.isShip == false and hullVis.shape == 'planet')
+check('ship profile is compact and translucent',
+  shipProfile.viewScale ~= nil and shipProfile.backgroundAlpha ~= nil
+    and shipProfile.viewScale < 1 and shipProfile.backgroundAlpha < 1)
+check('ship profile presents a titled instrument',
+  shipProfile.title == 'Ship Informational View' and shipProfile.showTitle == true)
+check('a node can name its own filter',
+  ViewProfile.hiddenFor(shipProfile, { inventory = false }, 'system',
+    { filter = 'inventory' }) == true
+  and ViewProfile.hiddenFor(shipProfile, { inventory = false }, 'system',
+    { filter = 'systems' }) == false)
+check('the Tab layout overrides the context layout',
+  shipProfile:contextLayout({ holoLayout = 'spiral', context = { layout = 'spatial' } })
+    == 'spiral'
+  and shipProfile:contextLayout({ context = { layout = 'spatial' } }) == 'spatial')
+
 finish()

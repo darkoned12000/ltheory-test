@@ -677,6 +677,22 @@ function LTheory:onInit ()
   -- is what a headless capture wants: the map is a widget, so it is only in
   -- the UI layer, and a capture of the scene alone cannot see it.
   self.gameView:add(self.nodeGraph:setStretch(1, 1), os.getenv('PHX_MAP') ~= nil)
+
+  -- The Ship View: a SECOND NodeGraph instance over the player's own ship.
+  -- It shares the renderer, layout and info stack with the map but not its
+  -- camera, filters or drill stack. 'I' toggles it (GameView owns the key).
+  self.shipProvider = UI.ShipProvider.Create(self.player)
+  self.shipGraph = UI.NodeGraph.Create(self.shipProvider.rootContext(), {
+    focusEntity = self.player and self.player:getControlling(),
+    player = self.player,
+    provider = self.shipProvider,
+    profile = UI.ViewProfile.Ship(),
+    visualMode = 'holo',
+    holoPitch = self.nodeGraph.holoPitch,
+  })
+  self.shipGraph.gameView = self.gameView
+  self.gameView.shipGraph = self.shipGraph
+  self.gameView:add(self.shipGraph, false)
 end
 
 function LTheory:onInput ()
@@ -975,6 +991,15 @@ function LTheory:anyScreenOpen ()
   for _, screen in ipairs(self.screens or {}) do
     if screen:isOpen() then return true end
   end
+  return false
+end
+
+-- Is a node view (map, ship, interaction) up? Node views are widgets, not
+-- "screens", but they own gameplay input while enabled.
+function LTheory:isNodeViewOpen ()
+  if self.nodeGraph and self.nodeGraph:isEnabled() then return true end
+  if self.shipGraph and self.shipGraph:isEnabled() then return true end
+  if self.interactionGraph and self.interactionGraph:isEnabled() then return true end
   return false
 end
 
@@ -1477,7 +1502,7 @@ function LTheory:onUpdate (dt)
   -- disagree with is what makes the pointer trustworthy.
   self.canvas.showCursor =
     self:anyScreenOpen()
-    or (self.nodeGraph ~= nil and self.nodeGraph:isEnabled())
+    or self:isNodeViewOpen()
     or (self.debugWindow ~= nil and self.debugWindow:isEnabled() or false)
     -- DOCKED IS UI TOO: the market window is clickable, and without this
     -- the player docked at a station had no pointer at all.
@@ -1919,6 +1944,101 @@ function LTheory:onUpdate (dt)
   end
   self.canvas:update(dt)
   self:updateHoloLiveTest(dt)
+  self:updateShipViewTest(dt)
+end
+
+-- Headless smoke test for the Ship View (PHX_SHIPVIEW_TEST=1): open the node
+-- view, drill into systems, compare modules with real hardpoints, then status.
+function LTheory:updateShipViewTest (dt)
+  if not os.getenv('PHX_SHIPVIEW_TEST') or self.__shipViewFailed then return end
+  self.__shipViewT = (self.__shipViewT or 0) + dt
+  local t = self.__shipViewT
+  local function fail (message)
+    self.__shipViewFailed = true
+    printf('[SHIPVIEW] FAIL: ' .. message)
+    self:quit()
+  end
+  if self.__shipViewStage == nil and t >= 2.0 then
+    self.__shipViewStage = 1
+    if self.menu then
+      self.menu:close()
+      self.menu:completeFade()
+    end
+    if self.nodeGraph and self.nodeGraph:isEnabled() then self.nodeGraph:disable() end
+    self.shipGraph:enable()
+    self.shipGraph:completeFade()
+    if self.shipGraph.visualMode ~= 'holo' or not self.shipGraph.holoView then
+      fail('ship graph did not enter Holo mode') return
+    end
+    if self.shipGraph.profile.id ~= 'ship' then
+      fail('ship graph is not using the ship profile') return
+    end
+    printf('[SHIPVIEW] PASS: ship view entered Holo mode')
+    self.__holoCaptureRequested = true
+  elseif self.__shipViewStage == 1 and t >= 3.0 then
+    self.__shipViewStage = 2
+    local count = 0
+    for _ in pairs(self.shipGraph.nodes) do count = count + 1 end
+    if count == 0 then fail('ship view seeded no nodes') return end
+    if not self.canvas.showCursor then fail('ship view cursor is hidden') return end
+    local systems = self.shipGraph.nodes['ship:systems']
+    if not systems or not self.shipGraph:tryDrill(systems) then
+      fail('could not drill into ship systems') return
+    end
+    printf('[SHIPVIEW] PASS: root seeded %d nodes and systems drilled (context %s, stack %d)',
+      count, tostring(self.shipGraph.context.id), #self.shipGraph.stack)
+    self.__holoCaptureRequested = true
+  elseif self.__shipViewStage == 2 and t >= 4.0 then
+    self.__shipViewStage = 3
+    local hull = self.shipGraph.nodes['ship:hull']
+    if not hull then fail('hull node missing') return end
+    local ship = self.player and self.player:getControlling()
+    if not ship then fail('no controlling ship') return end
+    local filled = 0
+    if ship.getSockets then
+      for _, socket in ipairs(ship:getSockets()) do
+        if socket.child then filled = filled + 1 end
+      end
+    end
+    local modules = 0
+    for _, n in pairs(self.shipGraph.nodes) do
+      if n.cat == 'module' then modules = modules + 1 end
+    end
+    if modules ~= filled then
+      fail(string.format('%d module nodes for %d installed modules', modules, filled)) return
+    end
+    -- The hull is the centre of the schematic, so every installed module is
+    -- connected to it: a ship view with a lone hull node is the old bug.
+    local links = 0
+    for i = 1, #self.shipGraph.edges do
+      local e = self.shipGraph.edges[i]
+      if e.a == 'ship:hull' then links = links + 1 end
+    end
+    if links ~= filled then
+      fail(string.format('%d hull links for %d installed modules', links, filled)) return
+    end
+    printf('[SHIPVIEW] PASS: %d modules match %d hardpoints (%d hull links)',
+      modules, filled, links)
+    if not self.shipGraph:drillOut() then fail('could not leave ship systems') return end
+  elseif self.__shipViewStage == 3 and t >= 4.5 then
+    self.__shipViewStage = 4
+    local status = self.shipGraph.nodes['ship:status']
+    if not status or not self.shipGraph:tryDrill(status) then
+      fail('could not drill into ship status') return
+    end
+  elseif self.__shipViewStage == 4 and t >= 5.5 then
+    self.__shipViewStage = 5
+    local stats = 0
+    for _, n in pairs(self.shipGraph.nodes) do
+      if n.cat == 'stat' then stats = stats + 1 end
+    end
+    if stats == 0 then fail('status context has no stats') return end
+    printf('[SHIPVIEW] PASS: %d status stats', stats)
+    self.__holoCaptureRequested = true
+    self.shipGraph:disable()
+    printf('[SHIPVIEW] ALL CHECKS PASSED')
+    self:quit()
+  end
 end
 
 function LTheory:updateHoloLiveTest (dt)
