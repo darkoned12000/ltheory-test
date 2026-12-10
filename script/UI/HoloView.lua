@@ -10,6 +10,7 @@
 local HoloLayout = require('UI.HoloLayout')
 local HoloField = require('UI.HoloField')
 local HoloRenderer = require('UI.HoloRenderer')
+local ViewProfile = require('UI.ViewProfile')
 
 local View = {}
 View.__index = View
@@ -45,27 +46,6 @@ local function idHash (id)
   local h = 0
   for i = 1, #s do h = (h * 31 + s:byte(i)) % 2147483647 end
   return h
-end
-
-local function contextKey (owner)
-  local ctx = owner.context
-  local region = owner.regionContext
-  return tostring(ctx and (ctx.id or ctx.label or ctx.name) or 'context')
-    .. '|' .. tostring(owner.galaxyLevel and 1 or 0)
-    .. '|' .. tostring(region and (region.id or region.index) or '')
-end
-
--- The extent the layout should respect. The sector knows its radius (the
--- same number the classic fit uses) and a drilled region knows its reach, so
--- the map is scaled to the PLACE, not to whichever node happens to be
--- farthest away.
-local function layoutExtent (owner)
-  if owner.galaxyLevel then return nil end
-  local region = owner.regionContext
-  if region and region.reach and region.reach > 0 then return region.reach * 2 end
-  local st = owner.regionState
-  if st and st.radius and st.radius > 0 then return st.radius end
-  return nil
 end
 
 
@@ -109,47 +89,12 @@ local function previewSource (node)
     points = points }
 end
 
-local function contextLabel (owner)
-  local ctx = owner.context or {}
-  if owner.galaxyLevel then return ctx.label or ctx.name or 'Universe' end
-  if ctx == owner.system and owner.regionState and owner.regionState.sectorName then
-    return owner.regionState.sectorName
-  end
-  return ctx.label or ctx.name or (owner.regionState and owner.regionState.sectorName) or 'Sector'
-end
-
-local function contextLayout (owner)
-  if owner.holoLayout then return owner.holoLayout end
-  if owner.galaxyLevel then return 'spatial' end
-  local ctx = owner.context or {}
-  if ctx.layout or ctx.childLayout then return ctx.layout or ctx.childLayout end
-  if ctx.isSectorContext or (owner.regionState and owner.regionState.hub) then return 'spatial' end
-  return 'radial'
-end
-
-local function spatialOrigin (owner)
-  if owner.galaxyLevel then
-    local st = owner.regionState
-    local sectors = st and st.sectors
-    local sec = sectors and sectors[(st.sectorIndex or 0) + 1]
-    if sec then return sec.center end
-  end
-  local ctx = owner.context
-  if ctx and ctx ~= owner.system then
-    if ctx.isSectorContext and ctx.sector then return ctx.sector.center end
-    if ctx.getPos then
-      local ok, p = pcall(ctx.getPos, ctx)
-      if ok and p then return p end
-    end
-  end
-  local st = owner.regionState
-  return st and st.hub or { x = 0, y = 0, z = 0 }
-end
-
 function View.Create (owner, opts)
   opts = opts or {}
+  local profile = opts.profile or ViewProfile.Map()
   return setmetatable({
     owner = owner,
+    profile = profile,
     renderer = HoloRenderer.Create(opts.renderer or opts),
     state = nil,
     layoutById = {},
@@ -199,38 +144,33 @@ end
 function View:update (owner, dt)
   local vx, vy, vsx, vsy = owner:getRectGlobal()
   local cam = self:camera(owner)
-  local layoutMode = contextLayout(owner)
-  local origin = spatialOrigin(owner)
+  local layoutMode = self.profile:contextLayout(owner)
+  local origin = self.profile:origin(owner)
   local major, majorIds, shipIds = {}, {}, {}
   local majorHash, placeCount, rockCount, rockHash = 5381, 0, 0, 5381
   for id, n in pairs(owner.nodes or {}) do
-    if not owner:isHidden(n) then
-      if n.cat == 'rock' then
-        -- Rocks are a picture in the field layer, never graph nodes. They
-        -- keep their real places so a belt reads as a belt: no edges, no
-        -- labels, no hit target.
-        rockCount = rockCount + 1
-        rockHash = (rockHash * 33 + idHash(id)) % 2147483647
+    local layer = self.profile:include(owner, n)
+    if layer == 'field' then
+      -- Rocks are a picture in the field layer, never graph nodes. They
+      -- keep their real places so a belt reads as a belt: no edges, no
+      -- labels, no hit target.
+      rockCount = rockCount + 1
+      rockHash = (rockHash * 33 + idHash(id)) % 2147483647
+    elseif layer == 'graph' then
+      major[#major + 1] = n
+      majorIds[id] = true
+      if isShip(n) then
+        -- Ships are a separate, free-roaming layer: their live positions
+        -- never take part in the place layout (that is what used to shove
+        -- stations around as escorts flew by).
+        shipIds[id] = true
       else
-        local graphNode = n.major or n.cat == 'ship' or n.cat == 'gatefar'
-          or n.cat == 'sector' or (owner.focusEntity ~= nil and n.entity == owner.focusEntity)
-        if graphNode then
-          major[#major + 1] = n
-          majorIds[id] = true
-          if isShip(n) then
-            -- Ships are a separate, free-roaming layer: their live positions
-            -- never take part in the place layout (that is what used to shove
-            -- stations around as escorts flew by).
-            shipIds[id] = true
-          else
-            placeCount = placeCount + 1
-            -- Coarse positions: the layout only changes when a place moved a
-            -- real distance, not on every floating-point wobble.
-            majorHash = (majorHash * 33 + idHash(id)) % 2147483647
-            majorHash = (majorHash * 33 + math.floor((n.x or 0) / 256)) % 2147483647
-            majorHash = (majorHash * 33 + math.floor((n.y or 0) / 256)) % 2147483647
-          end
-        end
+        placeCount = placeCount + 1
+        -- Coarse positions: the layout only changes when a place moved a
+        -- real distance, not on every floating-point wobble.
+        majorHash = (majorHash * 33 + idHash(id)) % 2147483647
+        majorHash = (majorHash * 33 + math.floor((n.x or 0) / 256)) % 2147483647
+        majorHash = (majorHash * 33 + math.floor((n.y or 0) / 256)) % 2147483647
       end
     end
   end
@@ -261,6 +201,7 @@ function View:update (owner, dt)
       end
       vis.moons = moons
     end
+    self.profile:decorate(self, vis, node, owner)
     if node.drillable then
       vis.previewSource = previewSource(node)
       vis.previews = HoloLayout.previewOffsets(vis.previewSource, previewBudget(cam.zoom))
@@ -272,7 +213,7 @@ function View:update (owner, dt)
   -- context + place set + coarse positions + viewport, so panning, tilting
   -- and hovering never reshuffle it. Ships are not in it at all: they are
   -- placed from their live world positions every frame (see below).
-  local ckey = contextKey(owner)
+  local ckey = self.profile:contextKey(owner)
   local layoutKey = ckey .. '|' .. layoutMode .. '|' .. placeCount .. '|' .. majorHash
     .. '|' .. vsx .. 'x' .. vsy
   local snap = self.layoutContext ~= ckey
@@ -285,7 +226,7 @@ function View:update (owner, dt)
     end
     local cfg = HoloLayout.apply(layoutMode, placeNodes, {
       robust = layoutMode == 'spatial',
-      extent = layoutExtent(owner),
+      extent = self.profile:extent(owner),
     })
     layoutScale = clamp(math.min(vsx, vsy) / 800, 0.65, 1.15)
     for i = 1, #placeNodes do
@@ -326,7 +267,7 @@ function View:update (owner, dt)
           probe[#probe + 1] = { wx = wx, wz = wz }
         end
       end
-      self.shipCfg = HoloLayout.spatialConfig(probe, { extent = layoutExtent(owner) })
+      self.shipCfg = HoloLayout.spatialConfig(probe, { extent = self.profile:extent(owner) })
     end
     shipCfg = self.shipCfg
   end
@@ -404,11 +345,11 @@ function View:update (owner, dt)
   -- Galaxy already uses the current sector as its spatial origin, so it has no
   -- duplicate hub; sector/region/ship contexts do.
   local hub
-  if not owner.galaxyLevel then
+  if self.profile:makesHub(owner) then
     hub = { id = '__hub', data = owner.context, isHub = true,
-      label = contextLabel(owner),
+      label = self.profile:contextLabel(owner),
       x = 0, y = 0, z = 0, tx = 0, ty = 0, tz = 0,
-      scale = 1, targetScale = 1, radius = (owner.context and owner.context.radius) or 26 }
+      scale = 1, targetScale = 1, radius = self.profile:hubRadius(owner) }
     self:_project(hub, cam, vx, vy, vsx, vsy)
     self.layoutById.__hub = { x = 0, y = 0, z = 0 }
   end
@@ -425,7 +366,9 @@ function View:update (owner, dt)
   end
 
   local edges = {}
-  if owner.filter.routes then
+  local showRoutes = (owner.edgesVisible and owner:edgesVisible())
+    or (owner.filter and owner.filter.routes)
+  if showRoutes then
     for i = 1, #owner.edges do
       local e = owner.edges[i]
       local aOk = e.a == '__hub' or majorIds[e.a]
@@ -461,7 +404,7 @@ function View:update (owner, dt)
   -- Asteroid dots: the field layer, never the graph. The live rocks are a
   -- streamed subset, so the dots show exactly where the loaded field is --
   -- they do not claim to be the whole sector. No clusters, no labels.
-  if rockCount > 0 then
+  if rockCount > 0 and self.profile:allowsField(owner) then
     local fieldKey = rockCount .. ':' .. rockHash .. ':' .. layoutKey
       .. ':' .. string.format('%.2f', self.layoutScale or 1)
     if fieldKey ~= self.fieldKey then
@@ -481,7 +424,7 @@ function View:update (owner, dt)
         -- A field-only context still needs a scale: derive it from the dots.
         local probe = {}
         for i = 1, #ids do probe[i] = { wx = dxs[i], wz = dzs[i] } end
-        cfg = HoloLayout.spatialConfig(probe, { extent = layoutExtent(owner) })
+        cfg = HoloLayout.spatialConfig(probe, { extent = self.profile:extent(owner) })
       end
       if cfg then
         local fieldNodes = {}
@@ -521,7 +464,7 @@ function View:update (owner, dt)
 
   self.state = {
     getRectGlobal = function () return owner:getRectGlobal() end,
-    cam = cam, context = owner.context, contextLabel = contextLabel(owner), stack = owner.stack,
+    cam = cam, context = owner.context, contextLabel = self.profile:contextLabel(owner), stack = owner.stack,
     layoutMode = layoutMode, hubVis = hub, parentVis = parent,
     activeNodes = activeNodes, explicitEdges = edges, field = self.field, route = route,
     allowHubSpokes = not owner.galaxyLevel and #edges == 0,

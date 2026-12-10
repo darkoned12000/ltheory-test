@@ -658,6 +658,9 @@ function LTheory:onInit ()
     focusEntity = self.player and self.player:getControlling(),
     player = self.player,
     commands = self.holoCommands,
+    -- The map is one profile of the shared node UI. New views (ship,
+    -- interaction) are separate NodeGraph instances with sibling profiles.
+    profile = UI.ViewProfile.Map(),
     visualMode = os.getenv('PHX_CLASSIC_MAP') and 'classic' or 'holo',
     -- The sector state, shared with the HUD's panel.
     getSectorState = function () return self.sectorState end,

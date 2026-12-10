@@ -10,6 +10,7 @@ local Window = require('UI.Window')
 local Inspector = require('UI.NodeGraphInspector')
 local Util = require('UI.NodeGraphUtil')
 local GraphProvider = require('UI.GraphProvider')
+local ViewProfile = require('UI.ViewProfile')
 local SectorGraph = require('Game.SectorGraph')
 local HoloView = require('UI.HoloView')
 local HoloInfoPanel = require('UI.HoloInfoPanel')
@@ -105,6 +106,20 @@ local function nodeColor (entity, unit, focusEntity)
   return unit.major and cNode or cMinor
 end
 
+-- Profile-aware color: a view may own its palette (a ship system is not a
+-- sector body), but the map's existing rules are the fallback.
+function NodeGraph:nodeColor (entity, unit)
+  local profile = self.profile
+  if profile and profile.colorFor then
+    local color = profile.colorFor(entity, unit, self)
+    if color then return color end
+  end
+  if self.palette and unit.cat and self.palette[unit.cat] then
+    return self.palette[unit.cat]
+  end
+  return nodeColor(entity, unit, self.focusEntity)
+end
+
 function NodeGraph:seedFromSystem ()
   local sys = self.context or self.system  -- drill levels change the context
   if not sys then return end
@@ -130,6 +145,14 @@ function NodeGraph:seedFromSystem ()
     units = self.provider.galaxyChildren(st and st.sectors, st and st.sectorIndex)
   else
     units = self.provider.children(sys, sys == self.system)
+  end
+  -- A provider may describe its own categories and palette; NodeGraph uses
+  -- them for colors and future glyphs without knowing what the view means.
+  if self.provider.categories then
+    self.categories = self.provider.categories(sys) or self.categories
+  end
+  if self.provider.palette then
+    self.palette = self.provider.palette(sys) or self.palette
   end
   local seen = self._seen
   if not seen then seen = {}; self._seen = seen end
@@ -170,7 +193,7 @@ function NodeGraph:seedFromSystem ()
           r = u.r or 1,
           major = u.major,
           current = u.current or false,
-          color = nodeColor(e, u, self.focusEntity),
+          color = self:nodeColor(e, u),
           label = nil,
         }
         if u.major then n.label = u.label or (e and Util.resolveLabel(e)) end
@@ -184,7 +207,7 @@ function NodeGraph:seedFromSystem ()
         if not n.manual then n.tx, n.ty = u.x, u.y end
         n.major = u.major or (e == self.focusEntity)
         n.current = u.current or false
-        n.color = nodeColor(e, u, self.focusEntity)
+        n.color = self:nodeColor(e, u)
         -- Promoted late: a node must never be a ring without a label.
         if n.major and not n.label then
           n.label = u.label or (e and Util.resolveLabel(e))
@@ -858,9 +881,14 @@ end
 -- draw, hit-testing and edge drawing, so they cannot disagree.
 function NodeGraph:isHidden (n)
   local cat = (n and n.cat) or 'rock'
-  if cat == 'ship'  then return not self.filter.ships end
-  if cat == 'rock'  then return not self.filter.rocks end
-  return not self.filter.places
+  return ViewProfile.hiddenFor(self.profile, self.filter, cat)
+end
+
+-- Whether edges are currently filtered out. Profiles without an edge filter
+-- always draw their topology.
+function NodeGraph:edgesVisible ()
+  if not self.edgeFilter then return true end
+  return self.filter[self.edgeFilter] ~= false
 end
 
 -- Perpendicular distance from (px,py) to segment (ax,ay)-(bx,by).
@@ -1128,7 +1156,7 @@ function NodeGraph:drawClassic (focus, active)
 
   -- Edges under nodes. Solid rides the shared batch; dotted uses Dash (§6).
   -- Routes toggle hides trade lanes for a clean spatial read.
-  if self.filter.routes then
+  if self:edgesVisible() then
     for i = 1, #self.edges do
       local e = self.edges[i]
       local a, b = self.nodes[e.a], self.nodes[e.b]
@@ -1309,7 +1337,7 @@ function NodeGraph:drawClassic (focus, active)
   -- via the job, when we have one). Cheap point-to-segment test.
   do
     local mp = Input.GetMousePosition()
-    local edge = self.filter.routes and self:edgeAt(mp.x, mp.y, 9) or nil
+    local edge = self:edgesVisible() and self:edgeAt(mp.x, mp.y, 9) or nil
     if edge then
       local a, b = self.nodes[edge.a], self.nodes[edge.b]
       local text = nil
@@ -1568,10 +1596,11 @@ function NodeGraph:onInput (state)
   -- Category filters (F1 ships / F2 rocks / F3 places / F4 routes). The
   -- plain F6/F7 belong to QUICKSAVE/QUICKLOAD (the old game's keys), so the
   -- map's filters sit lower on the cluster; F5 is the engine Reload binding.
-  if Input.GetPressed(Button.Keyboard.F1) then self.filter.ships = not self.filter.ships end
-  if Input.GetPressed(Button.Keyboard.F2) then self.filter.rocks = not self.filter.rocks end
-  if Input.GetPressed(Button.Keyboard.F3) then self.filter.places = not self.filter.places end
-  if Input.GetPressed(Button.Keyboard.F4) then self.filter.routes = not self.filter.routes end
+  for i = 1, #self.profile.filters do
+    local f = self.profile.filters[i]
+    local key = f.key and Button.Keyboard[f.key]
+    if key and Input.GetPressed(key) then self.filter[f.id] = not self.filter[f.id] end
+  end
   -- Tab cycles the constellation layout in Holo mode (spatial by default, then
   -- the demo's radial/cardinal/rectilinear/spiral patterns). The layout is
   -- cached and eased, so switching re-places smoothly rather than snapping.
@@ -1786,8 +1815,11 @@ function NodeGraph.Create (system, opts)
   self.context = system
   self.stack  = {}    -- drill levels: {context, camera{zoom,pos}}
   self.focus = nil
-  -- Category filters (F5 ships / F6 rocks / F7 places / F8 routes).
-  self.filter = { ships = true, rocks = true, places = true, routes = true }
+  -- Category filters come from the view profile. The map keeps exactly the
+  -- four it always had: ships / rocks / places / routes on F1-F4.
+  self.profile = o.profile or ViewProfile.Map()
+  self.filter = ViewProfile.defaultFilter(self.profile)
+  self.edgeFilter = self.profile.edgeFilter
   self.inspector = Inspector.Create(self)
   self.visualMode = o.visualMode or 'classic'
   self.commands = o.commands
@@ -1795,7 +1827,7 @@ function NodeGraph.Create (system, opts)
   self.holoPitch = o.holoPitch or 0.18
   self.holoYaw = o.holoYaw or 0
   if self.visualMode == 'holo' then
-    self.holoView = HoloView.Create(self, o.holoRenderer)
+    self.holoView = HoloView.Create(self, { renderer = o.holoRenderer, profile = self.profile })
     self.holoInfoPanel = HoloInfoPanel.Create({
       player = self.player,
       onAction = function (action, node) return self:onHoloAction(action, node) end,

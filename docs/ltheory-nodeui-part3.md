@@ -1,6 +1,6 @@
 # Limit Theory Reboot: Node UI Part 3 — Ship View and Interaction View
 
-**Status:** design proposal (not implemented).
+**Status:** Phase 0 (profile refactor) implemented on `nodeui3`; Phases 1–5 are proposals.
 **Date:** 2026-12-10.
 **Builds on:** `docs/ltheory-node-ui.md` (the node UI thesis) and
 `docs/ltheory-nodeui-part2.md` (the demo, the live F10 map, the provider
@@ -642,6 +642,14 @@ Deliver: `ViewProfile` descriptor, provider categories/palette, generalized
 filters, `HoloView` hooks, separate instances for map and new views.
 Acceptance: the F10 map looks and behaves exactly as today; all existing Holo
 and NodeGraph validators pass.
+
+**Implemented on `nodeui3`:** `script/UI/ViewProfile.lua` (profile descriptor,
+map + logical profiles, category/palette helpers), the NodeGraph filter schema
+and provider category/palette hooks, `HoloView` profile hooks, and the map
+instance created through its profile. `tools/validate_view_profile.lua` covers
+the contracts; all Holo and NodeGraph validators plus the live F10 integration
+test pass. The Ship and Interaction graph instances are created together with
+their providers in Phases 1 and 3.
 
 ### Phase 1 — Ship View, read-only systems
 
