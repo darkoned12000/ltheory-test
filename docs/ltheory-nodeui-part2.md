@@ -1,8 +1,8 @@
 # Limit Theory Reboot: Nodal UI / Holo Node Plan — Verified Revision 2
 
-**Date:** 2026-11-26
+**Date:** 2026-11-27
 
-**Status:** Phase A standalone demo implemented and visually approved on branch `nodeui2`; uncommitted. Phase B1 density/provider foundations and the Phase B2 real-entity provider, mesh-preview, and command-router core are implemented. Live F10 wiring and navigation hardening remain pending. F10 `NodeGraph` and the renderer pipeline remain unchanged.
+**Status:** Phase A standalone demo implemented and visually approved on branch `nodeui2`; uncommitted. Phases B1–B3 and the optional live F10 Holo mode are implemented: real provider/mesh/actions, hardened navigation, a visible map cursor, a highlighted current sector, seeded spatial galaxy/sector geometry, real context hubs, and read-only double-click sector previews. Live asteroids render as a plain, unconnected dot field in their real sector positions (the streamed subset — never graph nodes or links). The live constellation uses robust spatial scaling, minimum node separation, cached/eased layout and priority label decluttering. Classic `NodeGraph` behavior remains available through `PHX_CLASSIC_MAP=1`. The core render pipeline is unchanged; a batched circular field-point widget shader was added for the field.
 **Supersedes:** the original drop-in `HoloNodeDemo` snippets in this document. Those snippets were a useful visual sketch, but they were not runnable or safe to integrate as written.
 
 ## Phase A implementation status (2026-11-26)
@@ -83,17 +83,30 @@ The demo includes five layouts, 0–25 degree tilt, semantic zoom, cached one-le
 - ✅ Single-click selects; double-click drills. Enter/Gamepad A remain explicit drill/edit actions.
 - ✅ Player ship uses a yellow-gold node identity distinct from NPC ships.
 - ✅ Mock Scan, Dock, and Trade actions are distance-gated and display `You are not within range to perform action.` when unavailable.
-- ✅ Preview descriptors accept `{ kind, entity }` live references; the mock still draws a procedural schematic until the Phase-B2 adapter lands.
-- ⏳ Live-map wiring for the real-provider adapters and remaining navigation hardening are pending.
+- ✅ Live `{ kind, entity }` preview descriptors render the selected object's real normalized mesh.
+- ✅ Live F10 Holo mode uses real sector nodes, seeded spatial placement, context hubs, selection, info/actions, and commands while classic mode remains available.
+- ✅ Navigation validates targets, clears thrust on stop, replaces prior navigation, cancels safely, and draws route/ETA feedback.
+- ✅ Live numeric node IDs and info-panel fields are normalized to strings before font rendering, fixing the F10 `Font_GetSize` crash.
+- ✅ Live asteroids are a plain batched dot field in their real places (never nodes, edges or labels); the earlier projection/clustering experiment stays superseded because streamed rocks are not a sector-wide seed-accurate field.
+- ✅ Live Holo uses an opaque backdrop so game/debug geometry cannot interfere with map readability.
+- ✅ A dedicated batched circular field-point widget shader renders standalone mock asteroids as soft blue dots without per-point shader starts.
+- ✅ Live provider graphs disable standalone fallback hub spokes and draw only explicit meaningful links.
+- ✅ Removed the synthetic `ROOT` node. F10 opens the current sector first; backing out enters the connected-sector galaxy view, and reopening F10 returns to the current sector.
+- ✅ The custom Canvas cursor is visible whenever the map is open, including fullscreen map areas without child focus, and closing the map restores normal flight cursor behavior.
+- ✅ The galaxy's current sector is warm gold, fixed at the seeded spatial origin, and visually distinct from connected blue sectors; non-current names use semantic-zoom label LOD.
+- ✅ Galaxy sector nodes double-click into provider-owned read-only contexts with their real one/five/six-region patterns and jumpgate endpoints, without travelling or regenerating the world.
+- ✅ Warp links are cyan dashed paths, hub-to-region lanes are amber dashed paths, and each real jumpgate pair appears once.
 
-### Phase B2 core added
+### Phase B2/B3 live integration added
 
+- `UI.HoloView`: adapts live `NodeGraph` camera, filters, nodes, edges, selection, and drill stack into Holo render/hit-test state.
 - `UI.HoloProvider`: real-entity identity, description, live stats, exact mesh preview descriptor, and capability/range-aware actions.
 - `UI.HoloPreview`: cached, normalized CPU wireframe rendered from the selected entity's real mesh.
-- `Game.HoloCommands`: app-level Goto, Target, Scan, Mine, Dock, Trade, Travel, and factory-info command routing.
-- `LTheory.holoCommands`: command service is constructed with the real app/player; Holo UI wiring remains Phase C.
+- `Game.HoloCommands`: app-level Goto, Target, Scan, Mine, Dock, Trade, Travel, cancellation, and factory-info routing.
+- `LTheory.holoCommands` and `NodeGraph.visualMode`: real command service plus optional live Holo rendering/info panel.
+- `tools/run_holo_live_test.sh`: live F10 integration smoke test and screenshots.
 
-Phase B1 is complete. Phase B2's provider/preview/command core is implemented and unit-tested; wiring it into the live F10 selection path remains pending. Before that wiring, the adapter must continue supplying stable owned snapshots (or revision keys), because the existing `GraphProvider` reuses scratch arrays.
+The live test seeded **7,512 nodes**, verified the spatial context/hub layout and the capped plain asteroid dot field (no asteroid graph nodes or aggregate clusters) at overview and close zoom, confirmed the cursor reached the Canvas draw boundary, opened a real station mesh/info/action panel, verified range messages, pushed `MoveTo` from the Goto button, then backed out into a **23-sector sparse spatial galaxy view**. It double-clicked through the shared drill path into a remote seeded sector, verified the region preview and no travel, restored the galaxy with Back, and finally restored the baseline cursor policy on close.
 
 A 500-node stress mode is available for profiling:
 
@@ -180,7 +193,7 @@ Relevant code:
 - F10 integration: `script/Game/GUI/GameView.lua:1432-1436`
 - Flight suppression: `script/Game/Controls/HUD.lua:840-852`
 
-The current suite has **88 NodeGraph checks**. Those checks are a regression floor for any Holo mode.
+The current suite has **125 NodeGraph checks**, plus dedicated Holo view, renderer, field, and Canvas cursor contracts. Those checks are a regression floor for any Holo mode.
 
 ### 2.3 The provider layout hook exists but is not connected
 
@@ -310,9 +323,11 @@ NodeGraph controller
 | `script/UI/HoloRenderer.lua` | Batched classic primitives plus optional SDF accents | A |
 | `script/App/HoloNodeDemo.lua` | Standalone mock look-and-feel demo | A |
 | `res/shader/fragment/ui/holonode.glsl` | Selected/hovered node and active beam shader | A |
+| `res/shader/fragment/ui/fieldpoint.glsl` | Batched circular minor-field dot shader | B1/C |
 | `script/UI/GraphProvider.lua` | Provider v2 contract and layout invocation support | B |
 | `script/UI/HoloField.lua` | Batched minor-entity field, deterministic clustering, and LOD | B1 |
-| `script/UI/HoloInfoPanel.lua` | Selected-object preview/action card | B2 |
+| `script/UI/HoloView.lua` | Live NodeGraph-to-Holo render/hit-test adapter | C |
+| `script/UI/HoloInfoPanel.lua` | Selected-object preview/action card | B2/C |
 | `script/UI/HoloProvider.lua` | Real-entity info, mesh-preview descriptor, and action adapter | B2 |
 | `script/UI/HoloPreview.lua` | Cached CPU-projected live mesh preview | B2 |
 | `script/Game/HoloCommands.lua` | App-level Goto/Target/Scan/Mine/Dock/Trade command router | B2 |
@@ -818,7 +833,7 @@ Required fixes embodied above:
 ### 8.1 Rendering order
 
 1. Cull to widget rect plus margin.
-2. Draw the batched minor-entity field and aggregate clusters.
+2. Draw the batched circular minor-entity field dots and aggregate clusters.
 3. Clip long edges to the widget rect.
 4. Sort elevated nodes far-to-near.
 5. Draw normal edges with batched `DrawEx.Line`; never draw default spokes to field minors.
@@ -1253,36 +1268,48 @@ This is the important proof. Fake nodes prove drawing; they do not prove data ac
 
 ---
 
-## 13. Phase C — optional F10 Holo mode
+## 13. Phase C — live optional F10 Holo mode (implemented)
 
-F10 integration is a visual mode, not a new map.
+F10 integration is a visual mode, not a new map. `NodeGraph` remains the sole controller; `HoloView` reproduces the demo's context model: a real sector/region hub, provider-authored spatial coordinates and previews, context-selected layouts, explicit topology, and exact camera pan/zoom.
 
-### Integration rules
+### Implemented integration
 
-- Preserve all 88 existing NodeGraph checks.
-- Keep `NodeGraph` as owner of fit, declutter, filters, indicators, inspector, drill stack, and camera restoration.
-- Add `visualMode = 'classic' | 'holo'`.
-- Add optional `z`, `layout`, and `preview` fields to unit records.
-- Invoke provider layout for logical contexts.
-- Let `HoloRenderer` consume normalized node/edge records.
-- Keep classic rendering as the fallback if the Holo shader fails.
-- Do not duplicate input handling in a second widget.
-- Do not reuse WASD.
-- Register Holo mode with the existing overlay/input-blocking path.
+- `visualMode = 'classic' | 'holo'`; LTheory defaults to Holo, with `PHX_CLASSIC_MAP=1` restoring classic rendering.
+- Live Holo has no synthetic ROOT hub. F10 opens the current sector; Back from the sector root enters the connected-sector galaxy view; reopening F10 returns to the current sector and clears stale drill camera/focus restore.
+- All 125 NodeGraph checks pass, including classic-default, current-sector identity, virtual sector drill/Back/V/F10, exact camera input, real double-click, and Holo-routing contracts.
+- Classic fit, declutter, filters, drill stack, camera restoration, selection, and input remain in `NodeGraph`; Holo uses separate layout coordinates and the demo camera without mutating live world coordinates.
+- `HoloView` promotes ships/places into the graph layer, renders rocks as a plain dot field (never nodes), filters minor economy spokes and ship topology, preserves seeded spatial bearings, separates overlapping nodes, declutters labels by priority, adds real context hubs, and uses provider previews/layouts instead of radial fallback slots.
+- `HoloInfoPanel` is a child of the live graph; panel focus blocks map input, and selection refreshes real info/actions.
+- `LTheory.holoCommands` receives real menu actions. Goto/Target/Scan/Mine/Dock/Trade/Travel use live entities and existing game systems.
+- `GraphProvider` exposes entity-less sector `contextId` records, real region previews, read-only remote sector contexts, deduplicated warp links, and hub-to-region lanes. Map drill never changes `LTheory.sectorIndex`.
+- `HoloRenderer` distinguishes cyan warp dashes, amber lane dashes, solid hierarchy, and trade paths; galaxy labels use current-sector-first semantic zoom.
+- `tools/run_holo_live_test.sh` boots LTheory, opens F10 Holo, verifies cursor/layout/dot-field contracts, selects a station, verifies range messages, clicks Goto, checks the sparse spatial galaxy, drills into a remote sector and Back, closes the map, and captures screenshots.
 
-### Conceptual `NodeGraph` hook
+### Live layout and density (2026-12-09)
+
+The live constellation has to stay a picture of a place while the node table is a live dump of thousands of entities:
+
+- **Robust spatial scale** (`HoloLayout.spatialConfig`): the scale comes from the context's own extent (sector radius, region reach) when known and a trimmed percentile otherwise. Distance is proportional near the hub and logarithmic in the tail, so a far gate ghost can no longer crush every station into the centre. The standalone demo keeps the legacy linear normalization unless it opts in.
+- **Minimum separation** (`HoloLayout.separate`): deterministic position-based relaxation in layout space with the hub as an obstacle and per-node mobility (places hold their bearings, ships give way). Rings and labels may not stack.
+- **Cached, eased layout** (`HoloView`): keyed by context + node set + coarse positions. Pan, tilt and hover never reshuffle it; real drift retargets smoothly.
+- **Priority label decluttering** (`HoloRenderer`): hot > player > sectors > stations/gates > majors > ships. A label tries below, above, right, left and is dropped only when every candidate collides; hub and parent captions are reserved first.
+- **Identity, not just color**: the player is the gold marker, ships are mint diamonds with a soft core, places stay circular, and planets draw a filled body plus an orbit ring with one dot per moon and an "N moons" sublabel. Ship topology lines and hub spokes are excluded: ships free-roam and can cross sectors, so they are never drawn as attached to a place.
+- **Ships are a separate layer**: they are excluded from the place layout entirely and are placed from their continuous world position every frame, with a small ship-only packing pass (never touching places), so their icons glide with the ships instead of hopping between layout buckets and never shove a station or factory around. Ships draw after places.
+- **Near-3D camera**: `RMB` drag pitches (±66°) and yaws the constellation; an `RMB` click without movement still goes Back. `Tab` cycles spatial/radial/cardinal/rectilinear/spiral.
+- **Asteroid dot field** (`HoloField` plain mode): rocks feed the batched `fieldpoint` layer as unconnected dots at their real positions, capped by zoom (1,024 / 2,048 / 4,096), with no clusters, labels, edges or hit targets. The dots are the streamed subset, shown honestly; a deterministic sector-wide sampler is the next step for full coverage.
+- **The map owns gameplay input while open**: ship thrust, turrets and HUD actions are blocked (the world keeps simulating, so NPC ships still move under the map).
 
 ```lua
 function NodeGraph:onDraw(focus, active)
-  if self.visualMode == 'holo' and self.holoRenderer then
-    self.holoRenderer:draw(self, focus, active)
+  if self.visualMode == 'holo' and self.holoView then
+    self.holoView:draw(self, focus, active)
   else
     self:drawClassic(focus, active)
   end
 end
 ```
 
-The existing draw body becomes `drawClassic`; behavior remains unchanged when `visualMode ~= 'holo'`.
+The existing draw body remains `drawClassic`; behavior is unchanged when `visualMode ~= 'holo'`.
 
 ---
 
@@ -1496,7 +1523,7 @@ Stub only the input boundary and assert graph behavior:
 - `z` survives merge and interpolation;
 - drill/back restores camera, focus, and selection;
 - classic mode remains behavior-identical;
-- all existing 88 checks still pass.
+- all existing 93 checks still pass.
 
 ### 16.4 Shader validation
 
@@ -1563,7 +1590,7 @@ PHX_MUTE=1 PHX_WINDOWED=1 PHX_FIXED_SIZE=1280,800 \
   PHX_PERF=60 PHX_PERF_EXIT=300 ./run.sh HoloNodeDemo
 ```
 
-Development-host runs completed without crashes: approximately **0.9–1.3 ms mean** in early/root stages and **1.1–2.1 ms mean** while the 10,000-asteroid system field was active. Pure tests also verify the 4,096-point close-up cap and selected-minor retention.
+Standalone development-host runs completed without crashes: approximately **0.9–1.3 ms mean** in early/root stages and **1.1–2.1 ms mean** while the 10,000-asteroid mock field was active. Pure tests also verify field budgets and selected-minor retention.
 
 ### 16.7 Phase B feature tests
 
@@ -1577,8 +1604,14 @@ Add focused contracts as these features land:
 - `tools/validate_holo_actions.lua`: selection opens the shared info data, actions are provider-owned and validated, virtual nodes cannot receive physical Goto commands, and each target type routes to the correct action.
 - Navigation tests: destroyed/removed targets cancel safely, navigation cancellation clears thrust, arrival completes once, and replacing an existing action has explicit semantics.
 - Inspector tests: `NodeGraphInspector.show/hide` and `NpcInfoPanel.setSubject` remain compatible with classic mode; Holo styling does not fork entity data.
-- Renderer tests: only opt-in star-system previews orbit; the default revolution is 45 seconds; `previewOrbitSpeed = 0` is deterministic; minor nodes receive no default hub spokes.
+- Renderer tests: circular batched standalone field dots, dim additive intensity, numeric labels, live NPC-label decluttering, opt-in 45-second system orbit, zero-speed disablement, and no live fallback hub spokes.
+- View tests: seeded sector/galaxy spatial bearings, real context hubs and names, provider layouts/previews, complete live-rock omission at every zoom, no synthetic ROOT, filters, spatial hit-testing, exact camera transforms, semantic zoom, and route/ETA state.
+- Canvas cursor tests: `showCursor` draws without child focus and hidden cursors draw nothing.
 - `tools/validate_ring_edge.py`: headless pixel test proving the shared ring shader is transparent at every square quad edge while the ring band remains visible.
+
+### 16.8 Live F10 integration
+
+`tools/run_holo_live_test.sh` boots LTheory with `PHX_HOLO_LIVE_TEST=1`, enables the live graph, verifies sector-first Holo mode and the Canvas cursor draw boundary, seeds real sector data without a synthetic ROOT, renders streamed rocks as a capped plain dot field (they never become graph nodes), forces close zoom to verify the dots stay capped and unclustered, selects a market station, checks the real info/action panel and range messages, clicks Goto, verifies `MoveTo`, backs out into the sparse spatial galaxy, verifies the gold current-sector origin, drills into a remote seeded sector without changing `sectorIndex`, verifies its region hub/layout, restores the galaxy with Back, closes the map to verify baseline cursor behavior, captures screenshots, and requires a clean zero exit status. `PHX_HOLO_LIVE_DELAY=6` exercises the reported late-F10 timing. The development sector seeds about 7,512 nodes and the galaxy exposes 23 connected sectors.
 
 ---
 
@@ -1613,12 +1646,15 @@ Phase B is complete when:
 
 Phase C is complete when:
 
-- Holo is an optional F10 mode;
-- classic mode is unchanged;
-- all existing NodeGraph checks pass;
-- flight input remains suppressed;
-- existing filters, indicators, inspector, and NPC selection still work;
-- projection, pan, preview, and camera-restoration tests pass.
+- ✅ Holo is an optional F10 mode with a classic fallback;
+- ✅ classic mode is unchanged;
+- ✅ all 125 NodeGraph checks pass;
+- ✅ flight input remains suppressed;
+- ✅ existing filters, drill stack, camera restoration, and NPC selection still work;
+- ✅ classic indicators/inspector remain available in classic mode;
+- ✅ seeded spatial projection/hit-testing, context hubs, virtual sector drill, live info/actions, cursor visibility, and navigation pass the live integration test.
+- ✅ F10 opens sector-first without ROOT, Back enters the connected-sector galaxy view, reopening returns to the current sector, and galaxy sectors double-click into read-only seeded previews.
+- ✅ live asteroids are absent at every zoom; the current sector is highlighted at the galaxy's spatial origin and real gate pairs are drawn once.
 
 Phase D is optional and complete when:
 
@@ -1651,7 +1687,7 @@ Phase D is optional and complete when:
 
 ## 19. Interaction structure and implementation tracking
 
-**Decision status (2026-11-26):** the Phase-A visual direction is approved. The standalone demo, opt-in 45-second system orbit, ring-edge cleanup, provider snapshots, major/minor split, batched asteroid field, deterministic clustering/LOD, and mock selected-node preview/action panel are implemented. Real info/action adapters, Goto, F10 integration, navigation, and renderer-pipeline work remain unstarted.
+**Decision status (2026-11-26):** the Phase-A visual direction is approved. Phases B1–B3 and live Phase-C F10 Holo mode are implemented: provider snapshots, clustered field/LOD, real mesh/info/actions, live Goto/navigation, route/ETA, and classic fallback. Only optional Phase-D HDR/audio polish remains.
 
 ### 19.1 Status board
 
@@ -1664,12 +1700,12 @@ Phase D is optional and complete when:
 | Stable provider-owned snapshots | ✅ Implemented | Structural records/arrays copied on context entry |
 | Major graph + batched minor field split | ✅ Implemented | Ships/stations/planets remain graph nodes; asteroids enter the field |
 | Asteroid clustering and semantic-zoom LOD | ✅ Implemented | Deterministic clusters, zoom unpacking, selected-minor promotion |
-| Selected-node preview/action panel | ✅ Mock implemented | Upper-right schematic, description, stats, and interactive menu |
-| Real image/description/stat adapter | ✅ Core implemented | `HoloProvider` + cached real-mesh `HoloPreview`; live F10 wiring pending |
-| Provider-owned action contract | ✅ Core implemented | Capability/range-aware `HoloProvider`; live F10 wiring pending |
-| Goto command routing | ✅ Core implemented | `LTheory.holoCommands` routes real actions; UI wiring pending |
-| Navigation cancellation/validity/thrust hardening | ⏳ Pending | Required before shipping Goto |
-| Optional F10 Holo mode | ⏸ Deferred | Phase C; preserve classic `NodeGraph` |
+| Selected-node preview/action panel | ✅ Implemented | Mock and live real-entity variants |
+| Real image/description/stat adapter | ✅ Implemented | `HoloProvider` + cached real-mesh `HoloPreview` wired into F10 |
+| Provider-owned action contract | ✅ Implemented | Capability/range-aware live actions and nested menus |
+| Goto command routing | ✅ Implemented | Live button pushes `MoveTo`; route/ETA displayed |
+| Navigation cancellation/validity/thrust hardening | ✅ Implemented | Target validation, replacement, cancellation, thrust cleanup |
+| Optional F10 Holo mode | ✅ Implemented | Default live Holo; `PHX_CLASSIC_MAP=1` fallback; 93 checks pass |
 | Dedicated HDR Holo layer and audio polish | ⏸ Deferred | Phase D |
 
 ### 19.2 Sector display: relationship graph + population field
@@ -1703,8 +1739,9 @@ Implemented contracts:
 - Structural context/child snapshots are owned by Holo; live entity handles and getter/setter functions remain references.
 - Cluster/point identities stay stable for a context; selected minors are forced into the visible LOD.
 - Hit-testing considers clusters and points; selected field data feeds the same info/action panel.
-- Close-up points are capped at 4,096 and clusters at 256 per frame; selected objects are retained.
-- Field geometry uses batched widget rings; only the selected/hovered field object uses the custom accent shader.
+- Standalone/mock fields use cluster/point LOD with a 4,096-point opening cap and 8,192 close-up cap; clusters cap at 256 and selected objects are retained.
+- Live sector overview omits the partial streamed field. Close zoom reveals only actual materialized asteroid positions, up to 8,192 points; no substitute sector-wide grid is fabricated.
+- Field dots use the dedicated batched circular `fieldpoint.glsl` widget shader; only the selected/hovered field object uses the custom accent shader.
 - `PHX_HOLO_ASTEROIDS=2000|10000` supplies a runtime stress count for the first mock system.
 
 ### 19.4 Shared selected-object info card
@@ -1715,7 +1752,7 @@ The existing map already has reusable detail systems:
 - `script/Game/GUI/NpcInfoPanel.lua` is a `Container` with `setSubject(entity)`, an actual mesh preview, and compact live rows. It is the easier base for an interactive card.
 - There is no generic prose-description contract yet. Ship archetype descriptions, region `desc`, and system descriptions exist but are not propagated through a common info adapter.
 
-The standalone mock implements `HoloInfoPanel` with procedural schematics and mock `info`/`actions`. Phase B2 now adds `HoloProvider`, which enriches real entity nodes with identity, description, live stats, capability/range-aware actions, and `info.preview = { kind = 'mesh', entity = ... }`. `HoloPreview` caches and draws the selected entity's actual normalized mesh wireframe. The live F10 selection path still needs to pass its player/app context into the panel.
+The standalone mock implements `HoloInfoPanel` with procedural schematics and mock `info`/`actions`. The live F10 path now passes the real player/app context into the panel. `HoloProvider` enriches real entity nodes with identity, description, live stats, capability/range-aware actions, and `info.preview = { kind = 'mesh', entity = ... }`; `HoloPreview` caches and draws the selected entity's actual normalized mesh wireframe.
 
 The real-provider version should reuse the same normalized entity data and selection identity, then restyle the shell:
 
@@ -1734,7 +1771,9 @@ The UI emits intent; the app executes gameplay policy. The standalone mock curre
 
 Mock availability rules demonstrate the intended distance gating: Scan uses a 3,000-unit range, while Dock and Trade use a 1,600-unit service range. Unavailable actions are disabled and display `You are not within range to perform action.` Real providers compute these values from actual ship/target positions and gameplay ranges.
 
-Phase B2 adds `Game.HoloCommands`, constructed as `LTheory.holoCommands`. It validates real targets, enforces Scan/Mine/Dock/Trade ranges, routes Goto/Target/Scan/Mine/Dock/Travel through the existing action stack, and opens the existing market screen for docked Trade. Factory start/stop remains disabled because production is automatic. Navigation cancellation and target-loss hardening remain Phase B3.
+`Game.HoloCommands` is constructed as `LTheory.holoCommands` and wired to the live panel. It validates real targets, enforces Scan/Mine/Dock/Trade ranges, routes Goto/Target/Scan/Mine/Dock/Travel through the existing action stack, and opens the existing market screen for docked Trade. Factory start/stop remains disabled because production is automatic.
+
+Phase B3 hardening is implemented: `MoveTo` validates target usability, marks completion/cancellation, and clears thrust on stop; DockAt/TravelTo also clear thrust on stop; Goto replaces existing navigation and rejects stacking over unrelated actions; cancellation removes only the navigation action and can push a braking Stop. Active navigation renders a dashed route and ETA.
 
 Existing movement APIs:
 
@@ -1807,7 +1846,7 @@ Single-click selects a drillable node and opens its base menu; double-click dril
 - **Research:** Open Research, Research, View Modifiers.
 - **Editable scalar:** Edit Value.
 
-Nested menus use the same selected-node identity and return through Back. Mock trade actions update cargo/credits; factory controls toggle mock production state. Scan, Dock, and Trade are distance-gated in the mock. Real market and production adapters remain pending.
+Nested menus use the same selected-node identity and return through Back. Mock trade actions update cargo/credits and factory controls toggle mock production state. Live Trade opens the existing market screen and factory production remains automatic; Scan, Dock, and Trade use real range checks.
 
 ### 19.7 Style and “wow” guidelines
 
@@ -1834,42 +1873,43 @@ The wow factor should come from coherence, density, and purposeful motion—not 
    - ✅ 2,000- and 10,000-asteroid validation.
 2. **B2 — shared info card + action contract**
    - ✅ Mock normalized info/action descriptors and Holo-styled interactive panel.
-   - ✅ Real-entity info/action provider and cached mesh preview core.
+   - ✅ Real-entity info/action provider and cached mesh preview.
    - ✅ App-level command router for Goto/Target/Scan/Mine/Dock/Trade/Travel.
-   - ⏳ Wire the real provider/panel/commands into the live F10 selection path.
+   - ✅ Live F10 selection/info/action wiring.
 3. **B3 — Goto and navigation hardening**
-   - Command routing, validity checks, action replacement, thrust cleanup, arrival/cancel state.
+   - ✅ Command routing, validity checks, action replacement, thrust cleanup, arrival/cancel state.
+   - ✅ Dashed route and ETA feedback.
 4. **C — optional F10 Holo mode**
-   - `NodeGraph.visualMode = 'classic' | 'holo'`.
-   - Preserve all existing controller behavior and 88 checks.
+   - ✅ `NodeGraph.visualMode = 'classic' | 'holo'` with live `HoloView` adapter.
+   - ✅ Existing controller behavior preserved; 93 checks pass.
 5. **D — HDR/audio polish**
    - Dedicated Holo buffer/bloom only after real-data approval.
 
 ### 19.9 Open decisions to resolve during implementation
 
 - Final cluster thresholds and point/cluster budgets.
-- Whether the interactive info card wraps `NpcInfoPanel` or uses a new widget over `NodeGraphInspector` data.
+- Info-card base: resolved — new `HoloInfoPanel` widget using shared real-entity data.
 - Single-click behavior: resolved — select + info; double-click drills. Cluster unpack remains an explicit action.
-- Whether Goto closes the map automatically or leaves a minimized route panel open.
-- Navigation replacement policy when another action is already active.
-- Wormhole flow: Goto/align versus automatic `TravelTo` warp confirmation.
+- Whether Goto closes the map automatically or leaves the route panel open.
+- Navigation replacement policy: resolved — replace existing navigation; reject stacking over unrelated actions.
+- Wormhole flow: resolved — explicit Travel action uses `TravelTo`; Goto remains a normal approach.
 
 ---
 
 ## 20. Final recommendation
 
-**Phase A is implemented and visually approved.** Do not replace F10 `NodeGraph` and do not modify the renderer pipeline yet.
+**Phases A–C are implemented and the live F10 Holo mode is ready for playtesting.** Classic `NodeGraph` remains available through `PHX_CLASSIC_MAP=1`; the renderer pipeline is unchanged.
 
-The standalone demo now provides:
+The project now provides:
 
 1. tested camera/layout math in `HoloLayout`;
-2. owned structural snapshots plus deterministic minor-field clustering/LOD in `HoloField`;
-3. batched nodes/edges/previews, opt-in 45-second system orbit, ring-edge cleanup, and active SDF accents in `HoloRenderer`;
-4. an upper-right selected-node preview and mock context-action menu in `HoloInfoPanel`;
+2. owned structural snapshots plus deterministic standalone mock-field clustering/LOD in `HoloField`; live streamed rocks render as a plain dot field, never nodes or links (the dots are the loaded subset, not a sector-wide claim);
+3. batched nodes/edges/previews, opt-in 45-second system orbit, ring-edge cleanup, route/ETA, and active SDF accents in `HoloRenderer`;
+4. an upper-right selected-node preview and nested context-action menu in `HoloInfoPanel`;
 5. real-entity info/action and mesh-preview adapters plus `LTheory.holoCommands`;
-6. a full mock hierarchy and interaction app in `HoloNodeDemo`;
-7. layout/input/renderer/field/provider/preview/commands/info/demo validators and a runtime smoke test.
+6. a live `NodeGraph.visualMode` and `HoloView` adapter with seeded spatial galaxy/sector layouts, real context hubs, provider previews, semantic edge styles, and read-only sector drill;
+7. standalone and live runtime smoke tests, including a 7,512-node sector.
 
-Finish Phase B2 by wiring the real provider, preview panel, and command service into the live F10 selection path while preserving classic behavior. Then proceed to Phase B3 navigation cancellation/target-loss hardening. Only after the real-provider demo is approved should Holo become an optional `NodeGraph.visualMode`; dedicated HDR/audio polish remains last.
+The next optional work is Phase D: a dedicated HDR Holo layer and audio/motion polish. Live gameplay validation should drive any further changes before that polish begins.
 
 That sequence captures the old Limit Theory ambition without discarding the working map or turning a visual experiment into a risky rewrite.

@@ -46,6 +46,18 @@ function Entity:popAction ()
   remove(self.actions)
 end
 
+function Entity:removeAction (action)
+  assert(self.actions)
+  for i = #self.actions, 1, -1 do
+    if self.actions[i] == action then
+      self.actions[i]:onStop(self)
+      table.remove(self.actions, i)
+      return true
+    end
+  end
+  return false
+end
+
 function Entity:pushAction (action)
   assert(self.actions)
   assert(#self.actions < 1024, 'Action stack overflow')

@@ -4,6 +4,7 @@ local HoloLayout = require('UI.HoloLayout')
 local Renderer = {}
 
 local WidgetShader_Ring = 3
+local WidgetShader_FieldPoint = 4
 local BlendMode_Additive = 0
 
 local CYAN = { r = 0.22, g = 0.68, b = 1.00, a = 0.95 }
@@ -12,13 +13,40 @@ local PARENT = { r = 0.35, g = 0.55, b = 0.80, a = 0.65 }
 local CRIMSON = { r = 1.00, g = 0.18, b = 0.32, a = 1.00 }
 local PREVIEW = { r = 0.30, g = 0.72, b = 1.00, a = 0.42 }
 local EDGE = { r = 0.18, g = 0.52, b = 0.88, a = 0.62 }
-local FIELD = { r = 0.20, g = 0.55, b = 1.00, a = 0.55 }
-local FIELD_CLUSTER = { r = 0.28, g = 0.68, b = 1.00, a = 0.70 }
+local WARP = { r = 0.45, g = 0.80, b = 1.00, a = 0.62 }
+local LANE = { r = 0.98, g = 0.76, b = 0.30, a = 0.72 }
+local TRADE = { r = 0.35, g = 0.85, b = 0.62, a = 0.58 }
+local FIELD = { r = 0.20, g = 0.55, b = 1.00, a = 0.28 }
+local FIELD_CLUSTER = { r = 0.28, g = 0.68, b = 1.00, a = 0.45 }
+local FIELD_OPACITY, FIELD_CLUSTER_OPACITY = 0.20, 0.45
+local PLANET_CORE = { r = 0.70, g = 0.92, b = 1.00, a = 0.95 }
+local PLANET_ORBIT = { r = 0.35, g = 0.60, b = 0.85, a = 0.35 }
+local PLANET_MOON = { r = 0.75, g = 0.90, b = 1.00, a = 0.80 }
+local ROUTE = { r = 0.35, g = 0.95, b = 0.55, a = 0.85 }
 local GRID = { r = 0.12, g = 0.30, b = 0.55, a = 0.16 }
 local STAR = { r = 0.55, g = 0.75, b = 1.00, a = 1.00 }
 local TOOLTIP_BORDER = { r = 1.00, g = 0.25, b = 0.35, a = 0.85 }
 local EDIT_BORDER = { r = 0.30, g = 0.75, b = 1.00, a = 0.95 }
 local MAX_ACTIVE_BEAMS = 8
+
+-- Label widths come from the real font when it is available (the renderer test
+-- stubs Cache to shaders only), cached per text+size: the label box must hug
+-- the words, or a left/right fallback reads as detached from its node.
+local textWidths = {}
+local function measureText (text, size)
+  local key = size .. '|' .. text
+  local cached = textWidths[key]
+  if cached then return cached end
+  local w
+  local font = Cache.Font and Cache.Font('Share', size)
+  if font then
+    local ok, bound = pcall(font.getSize, font, text)
+    if ok and bound and bound.z then w = bound.z end
+  end
+  w = w or (#text * size * 0.55)
+  textWidths[key] = w
+  return w
+end
 
 local function fontSize (size, scale)
   return math.max(8, math.floor(size * (scale or 1) + 0.5))
@@ -36,6 +64,36 @@ local function ring (x, y, r, color, pad)
     color.r, color.g, color.b, a,
     r, sx, sy, 0,
     0, 0, 0, 0)
+end
+
+local function fieldDot (x, y, color)
+  if not x or not y then return end
+  local size = 4.5
+  local a = color.a * DrawEx.GetAlpha()
+  Draw.WidgetRect(WidgetShader_FieldPoint, BlendMode_Additive,
+    x - size * 0.5, y - size * 0.5, size, size,
+    color.r, color.g, color.b, a,
+    0, 0, 0, 0, 0, 0, 0, 0)
+end
+
+-- A soft filled disc from the same batched point shader, at an arbitrary size.
+local function softDot (x, y, size, color)
+  if not x or not y then return end
+  local a = color.a * DrawEx.GetAlpha()
+  Draw.WidgetRect(WidgetShader_FieldPoint, BlendMode_Additive,
+    x - size * 0.5, y - size * 0.5, size, size,
+    color.r, color.g, color.b, a,
+    0, 0, 0, 0, 0, 0, 0, 0)
+end
+
+-- Ships are free-roaming movers, not places: a diamond reads as an object in
+-- transit against the round place rings.
+local function diamond (x, y, r, color)
+  if not x or not y then return end
+  DrawEx.Line(x, y - r, x + r, y, color)
+  DrawEx.Line(x + r, y, x, y + r, color)
+  DrawEx.Line(x, y + r, x - r, y, color)
+  DrawEx.Line(x - r, y, x, y - r, color)
 end
 
 local function clipSegment (ax, ay, bx, by, minX, minY, maxX, maxY)
@@ -105,29 +163,67 @@ local function activeBeam (shader, time, ax, ay, bx, by, color, state, thick)
   return true
 end
 
+local function contextName (ctx, fallback)
+  return ctx and (ctx.label or ctx.name) or fallback or 'Context'
+end
+
 local function visible (vis, vx, vy, vsx, vsy, margin)
   return vis and vis._sx and vis._sy
     and vis._sx >= vx - margin and vis._sx <= vx + vsx + margin
     and vis._sy >= vy - margin and vis._sy <= vy + vsy + margin
 end
 
-local function label (vis, hot, zoom, fontScale)
-  if not vis or not vis._sx then return end
+-- Labels are a scarce resource: at sector scale a dozen names overlap into an
+-- unreadable smear. Metrics are computed first, then labels are placed in
+-- priority order only where they do not collide.
+local function labelMetrics (vis, hot, zoom, fontScale, showLabels, live)
+  if not vis or not vis._sx or showLabels == false then return nil end
   local data = vis.data or {}
   local alpha = math.max(0, math.min(1, (zoom - 0.35) * 2.2))
   if hot then alpha = 1 end
-  if alpha <= 0.05 then return end
-  local text = data.getLabel and data:getLabel() or data.label or vis.id
+  if alpha <= 0.05 then return nil end
+  local text = tostring(data.getLabel and data:getLabel() or data.label or vis.id or 'Object')
+  -- A live sector can contain many escorts and traders. At overview zoom their
+  -- names turn the constellation into a label cloud; places, the player, and
+  -- anything hot stay labeled, and NPC ship names return as the user zooms in.
+  if live and (vis.isShip or data.cat == 'ship') and not hot and not vis.isPlayer
+    and text ~= 'YOU' and zoom < 1.25 then return nil end
+  if live and data.cat == 'sector' and not hot and not data.current and zoom < 1.25 then return nil end
   local r = vis._sr or 12
-  local cr, cg, cb = 0.85, 0.94, 1.0
-  if hot then cr, cg, cb = 1.0, 0.55, 0.62 end
-  DrawEx.TextAlpha('Share', text, fontSize(14, fontScale), vis._sx - 110, vis._sy + r + 5, 220, 18,
-    cr, cg, cb, alpha * 0.95, 0.5, 0)
+  local sub
   if data.sublabel or data.getValue then
-    local sub = data.getValue and tostring(data:getValue()) or data.sublabel
-    DrawEx.TextAlpha('Share', sub, fontSize(12, fontScale), vis._sx - 110, vis._sy + r + 21, 220, 16,
-      0.55, 0.85, 1.0, alpha * 0.75, 0.5, 0)
+    sub = tostring(data.getValue and data:getValue() or data.sublabel or '')
+  elseif vis.moons and vis.moons > 0 then
+    sub = vis.moons == 1 and '1 moon' or (vis.moons .. ' moons')
   end
+  local w = math.max(30, measureText(text, fontSize(14, fontScale)) + 14)
+  if sub then w = math.max(w, measureText(sub, fontSize(12, fontScale)) + 14) end
+  return { vis = vis, hot = hot, alpha = alpha, text = text, sub = sub,
+    isShip = vis.isShip or data.cat == 'ship',
+    fontScale = fontScale, x = vis._sx - w * 0.5, y = vis._sy + r + 5,
+    w = w, h = sub and 34 or 18 }
+end
+
+local function drawLabel (m)
+  local cr, cg, cb = 0.85, 0.94, 1.0
+  if m.hot then cr, cg, cb = 1.0, 0.55, 0.62 end
+  DrawEx.TextAlpha('Share', m.text, fontSize(14, m.fontScale), m.x, m.y, m.w, 18,
+    cr, cg, cb, m.alpha * 0.95, 0.5, 0)
+  if m.sub then
+    DrawEx.TextAlpha('Share', m.sub, fontSize(12, m.fontScale), m.x, m.y + 16, m.w, 16,
+      0.55, 0.85, 1.0, m.alpha * 0.75, 0.5, 0)
+  end
+end
+
+local function labelPriority (vis, hot)
+  if hot then return 1000 end
+  local data = vis.data or {}
+  if vis.isPlayer then return 900 end
+  if data.cat == 'sector' then return 800 + (data.current and 40 or 0) end
+  if data.cat == 'station' or data.cat == 'jumpgate' or data.cat == 'gate' then return 700 end
+  if data.major then return 600 end
+  if data.cat == 'ship' then return 400 end
+  return 300
 end
 
 function Renderer.Create (opts)
@@ -137,6 +233,8 @@ function Renderer.Create (opts)
     showGrid = opts.showGrid ~= false,
     showStars = opts.showStars ~= false,
     fontScale = opts.fontScale or 1,
+    showLabels = opts.showLabels ~= false,
+    showNodeRings = opts.showNodeRings ~= false,
     previewOrbitSpeed = opts.previewOrbitSpeed or (math.pi * 2 / 45),
   }, { __index = Renderer })
 end
@@ -147,7 +245,7 @@ function Renderer:draw (graph, focus, active)
   local fontScale = self.fontScale or 1
   ClipRect.PushCombined(vx, vy, vsx, vsy)
 
-  DrawEx.Panel(vx, vy, vsx, vsy, { r = 0.01, g = 0.02, b = 0.05, a = 0.72 }, 0.72)
+  DrawEx.Panel(vx, vy, vsx, vsy, { r = 0.01, g = 0.02, b = 0.05, a = 1.0 }, 1.0)
 
   if self.showStars then
     for i = 1, 72 do
@@ -178,9 +276,20 @@ function Renderer:draw (graph, focus, active)
     end
   end
 
+  if graph.route then
+    DrawEx.Dash(graph.route.ax, graph.route.ay, graph.route.bx, graph.route.by,
+      ROUTE, 2, 8, time * 0.5)
+    if graph.route.eta then
+      DrawEx.TextAlpha('Exo2Bold', string.format('ETA %.0f s', graph.route.eta), 12,
+        (graph.route.ax + graph.route.bx) * 0.5 - 50,
+        (graph.route.ay + graph.route.by) * 0.5 - 20, 100, 16,
+        0.45, 0.95, 0.62, 0.95, 0.5, 0)
+    end
+  end
+
   if graph.fieldState then
-    FIELD.a = graph.fieldState.pointAlpha or 1
-    FIELD_CLUSTER.a = graph.fieldState.clusterAlpha or 1
+    FIELD.a = FIELD_OPACITY * (graph.fieldState.pointAlpha or 1)
+    FIELD_CLUSTER.a = FIELD_CLUSTER_OPACITY * (graph.fieldState.clusterAlpha or 1)
     local clusterLabels = 0
     for i = 1, #graph.fieldState.clusters do
       local cluster = graph.fieldState.clusters[i]
@@ -204,7 +313,7 @@ function Renderer:draw (graph, focus, active)
         if hot then
           activeNode(self.shader, time, point._sx, point._sy, radius, CYAN, 1, false)
         else
-          ring(point._sx, point._sy, radius, FIELD, 1.5)
+          fieldDot(point._sx, point._sy, FIELD)
         end
       end
     end
@@ -217,19 +326,29 @@ function Renderer:draw (graph, focus, active)
     for i = 1, #graph.fieldState.points do byId[graph.fieldState.points[i].id] = graph.fieldState.points[i] end
   end
   local hub = graph.hubVis
+  if hub then byId.__hub = hub end
   local activeBeams = 0
 
-  local function beam (ax, ay, bx, by, hot)
+  local function beam (ax, ay, bx, by, hot, kind)
     if not ax or not bx then return end
     local cx1, cy1, cx2, cy2 = clipSegment(ax, ay, bx, by,
       vx, vy, vx + vsx, vy + vsy)
     if not cx1 then return end
+    local color = EDGE
+    if kind == 'warp' then color = WARP
+    elseif kind == 'lane' then color = LANE
+    elseif kind == 'trade' then color = TRADE end
     if hot and activeBeams < MAX_ACTIVE_BEAMS
-      and activeBeam(self.shader, time, cx1, cy1, cx2, cy2, EDGE, 1, 2.0) then
+      and activeBeam(self.shader, time, cx1, cy1, cx2, cy2, color, 1, 2.0) then
       activeBeams = activeBeams + 1
       return
     end
-    DrawEx.Line(cx1, cy1, cx2, cy2, EDGE)
+    if kind == 'warp' or kind == 'lane' or kind == 'trade' then
+      DrawEx.Dash(cx1, cy1, cx2, cy2, color, kind == 'lane' and 1 or 1.4,
+        kind == 'lane' and 4 or 7, time * 0.5)
+    else
+      DrawEx.Line(cx1, cy1, cx2, cy2, color)
+    end
   end
 
   if #graph.explicitEdges > 0 then
@@ -242,13 +361,14 @@ function Renderer:draw (graph, focus, active)
       if a and b and visible(a, vx, vy, vsx, vsy, 80) and visible(b, vx, vy, vsx, vsy, 80) then
         local hot = graph.hoveredId == aId or graph.hoveredId == bId
           or graph.selectedId == aId or graph.selectedId == bId
-        beam(a._sx, a._sy, b._sx, b._sy, hot)
+        beam(a._sx, a._sy, b._sx, b._sy, hot, edge.kind)
       end
     end
-  elseif hub and hub._sx then
+  elseif hub and hub._sx and graph.allowHubSpokes ~= false then
     for i = 1, #graph.activeNodes do
       local node = graph.activeNodes[i]
-      if node.data.major ~= false and visible(node, vx, vy, vsx, vsy, 80) then
+      if node.data.major ~= false and not node.isShip
+        and visible(node, vx, vy, vsx, vsy, 80) then
         local hot = graph.hoveredId == node.id or graph.selectedId == node.id
         beam(hub._sx, hub._sy, node._sx, node._sy, hot)
       end
@@ -285,18 +405,45 @@ function Renderer:draw (graph, focus, active)
 
   local ordered = {}
   for i = 1, #graph.activeNodes do ordered[#ordered + 1] = graph.activeNodes[i] end
-  table.sort(ordered, function (a, b) return (a._depth or 0) > (b._depth or 0) end)
+  table.sort(ordered, function (a, b)
+    -- Ships are the free layer: draw them after the connected places so a
+    -- passing escort never hides a station's ring.
+    if a.isShip ~= b.isShip then return not a.isShip end
+    return (a._depth or 0) > (b._depth or 0)
+  end)
   for i = 1, #ordered do
     local node = ordered[i]
     if visible(node, vx, vy, vsx, vsy, 120) then
       local hot = graph.hoveredId == node.id or graph.selectedId == node.id
-      local color = node.data.color or CYAN
-      if hot then
-        activeNode(self.shader, time, node._sx, node._sy, node._sr, color, 1,
-          node.data.children and #node.data.children > 0)
-      else
-        ring(node._sx, node._sy, node._sr, color)
-        ring(node._sx, node._sy, math.max(1.5, node._sr * 0.28), HUB, 2)
+      local color = node.color or node.data.color or CYAN
+      if self.showNodeRings ~= false then
+        if hot then
+          activeNode(self.shader, time, node._sx, node._sy, node._sr, color, 1,
+            node.data.children and #node.data.children > 0)
+        elseif node.isShip then
+          -- Free-roaming ship: diamond + core, no place ring. The player gets
+          -- an extra halo so the gold marker reads at a glance.
+          diamond(node._sx, node._sy, math.max(4, node._sr * 0.8), color)
+          softDot(node._sx, node._sy, 4, color)
+          if node.isPlayer then
+            ring(node._sx, node._sy, node._sr * 1.25, color, 2)
+          end
+        elseif node.isPlanet then
+          -- Planet: filled body, orbit ring, and one dot per moon.
+          ring(node._sx, node._sy, node._sr, color)
+          ring(node._sx, node._sy, node._sr * 1.7, PLANET_ORBIT, 2)
+          softDot(node._sx, node._sy, math.max(5, node._sr * 0.9), PLANET_CORE)
+          local moons = math.min(node.moons or 0, 6)
+          for mi = 1, moons do
+            local angle = mi * 2.399963229728653
+            ring(node._sx + math.cos(angle) * node._sr * 1.7,
+              node._sy + math.sin(angle) * node._sr * 0.95,
+              math.max(1.6, node._sr * 0.12), PLANET_MOON, 2)
+          end
+        else
+          ring(node._sx, node._sy, node._sr, color)
+          ring(node._sx, node._sy, math.max(1.5, node._sr * 0.28), HUB, 2)
+        end
       end
     end
   end
@@ -306,7 +453,7 @@ function Renderer:draw (graph, focus, active)
     if hot then activeNode(self.shader, time, graph.parentVis._sx, graph.parentVis._sy,
       graph.parentVis._sr, PARENT, 1, true)
     else ring(graph.parentVis._sx, graph.parentVis._sy, graph.parentVis._sr, PARENT) end
-    DrawEx.TextAlpha('Share', '<< ' .. (graph.parentVis.data.label or 'Back'), fontSize(13, fontScale),
+    DrawEx.TextAlpha('Share', '<< ' .. (graph.parentVis.label or contextName(graph.parentVis.data, 'Back')), fontSize(13, fontScale),
       graph.parentVis._sx - 90, graph.parentVis._sy + graph.parentVis._sr + 6,
       180, 18, 0.65, 0.82, 1.0, 0.8, 0.5, 0)
   end
@@ -314,33 +461,84 @@ function Renderer:draw (graph, focus, active)
   if hub and visible(hub, vx, vy, vsx, vsy, 120) then
     ring(hub._sx, hub._sy, hub._sr, HUB)
     ring(hub._sx, hub._sy, math.max(2, hub._sr * 0.32), CYAN, 3)
-    DrawEx.TextAlpha('Exo2Bold', graph.context.label or 'ROOT', fontSize(15, fontScale),
+    DrawEx.TextAlpha('Exo2Bold', tostring(hub.label or contextName(graph.context, 'Context')), fontSize(15, fontScale),
       hub._sx - 120, hub._sy - hub._sr - 24, 240, 20,
       0.85, 0.95, 1.0, 0.95, 0.5, 0)
   end
 
+  local placed = {}
+  local function place (x, y, w, h)
+    for i = 1, #placed do
+      local p = placed[i]
+      if x < p.x + p.w + 2 and x + w + 2 > p.x
+        and y < p.y + p.h + 2 and y + h + 2 > p.y then return false end
+    end
+    placed[#placed + 1] = { x = x, y = y, w = w, h = h }
+    return true
+  end
+  -- Reserve the hub/parent captions drawn above so a node label cannot print
+  -- through them.
+  if hub and hub._sx then place(hub._sx - 120, hub._sy - hub._sr - 24, 240, 20) end
+  if graph.parentVis and graph.parentVis._sx then
+    place(graph.parentVis._sx - 90, graph.parentVis._sy + graph.parentVis._sr + 6, 180, 18)
+  end
+  local candidates = {}
   for i = 1, #graph.activeNodes do
     local node = graph.activeNodes[i]
     if visible(node, vx, vy, vsx, vsy, 120) then
-      label(node, graph.hoveredId == node.id or graph.selectedId == node.id,
-        graph.cam.zoom, fontScale)
+      local hot = graph.hoveredId == node.id or graph.selectedId == node.id
+      local m = labelMetrics(node, hot, graph.cam.zoom, fontScale,
+        self.showLabels, not graph.mock)
+      if m then
+        m.priority = labelPriority(node, hot)
+        candidates[#candidates + 1] = m
+      end
+    end
+  end
+  table.sort(candidates, function (a, b)
+    if a.priority ~= b.priority then return a.priority > b.priority end
+    return tostring(a.vis.id) < tostring(b.vis.id)
+  end)
+  local maxLabels = graph.maxLabels or 48
+  local drawn = 0
+  local function placeLabel (m, force)
+    local r = m.vis._sr or 12
+    local tries = {
+      { m.x, m.y },
+      { m.x, m.y - m.h - 12 },
+    }
+    -- Ships stay attached under/above their diamond. If neither slot is free
+    -- the (low-priority) name is dropped rather than flung to the side.
+    if not m.isShip then
+      tries[#tries + 1] = { m.vis._sx + r + 6, m.vis._sy - m.h * 0.5 }
+      tries[#tries + 1] = { m.vis._sx - r - 6 - m.w, m.vis._sy - m.h * 0.5 }
+    end
+    for i = 1, #tries do
+      local tx, ty = tries[i][1], tries[i][2]
+      if force or place(tx, ty, m.w, m.h) then
+        m.x, m.y = tx, ty
+        if force then place(tx, ty, m.w, m.h) end
+        return true
+      end
+    end
+    return false
+  end
+  for i = 1, #candidates do
+    local m = candidates[i]
+    if drawn < maxLabels and placeLabel(m, m.hot) then
+      drawLabel(m)
+      drawn = drawn + 1
     end
   end
   if graph.fieldState then
-    for i = 1, #graph.fieldState.clusters do
-      local cluster = graph.fieldState.clusters[i]
-      if (graph.hoveredId == cluster.id or graph.selectedId == cluster.id)
-        and visible(cluster, vx, vy, vsx, vsy, 120) then
-        label(cluster, true, graph.cam.zoom, fontScale)
-      end
+    local function fieldLabel (vis)
+      if not (graph.hoveredId == vis.id or graph.selectedId == vis.id) then return end
+      if not visible(vis, vx, vy, vsx, vsy, 120) then return end
+      local m = labelMetrics(vis, true, graph.cam.zoom, fontScale, self.showLabels)
+      if m and place(m.x, m.y, m.w, m.h) then drawLabel(m) end
     end
-    for i = 1, #graph.fieldState.points do
-      local point = graph.fieldState.points[i]
-      if (graph.hoveredId == point.id or graph.selectedId == point.id)
-        and visible(point, vx, vy, vsx, vsy, 120) then
-        label(point, true, graph.cam.zoom, fontScale)
-      end
-    end
+    for i = 1, #graph.fieldState.clusters do fieldLabel(graph.fieldState.clusters[i]) end
+    for i = 1, #graph.fieldState.points do fieldLabel(graph.fieldState.points[i]) end
   end
 
   local hovered = graph.hoveredId and byId[graph.hoveredId]
@@ -354,7 +552,7 @@ function Renderer:draw (graph, focus, active)
     DrawEx.Line(x + w, y, x + w, y + h, TOOLTIP_BORDER)
     DrawEx.Line(x + w, y + h, x, y + h, TOOLTIP_BORDER)
     DrawEx.Line(x, y + h, x, y, TOOLTIP_BORDER)
-    DrawEx.TextAlpha('Exo2Bold', hovered.data.label, fontSize(14, fontScale), x + 10, y + 6, w - 20, 18,
+    DrawEx.TextAlpha('Exo2Bold', tostring(hovered.data.label or hovered.id), fontSize(14, fontScale), x + 10, y + 6, w - 20, 18,
       1, 1, 1, 0.95, 0, 0)
     for i = 1, #mods do
       local mod = mods[i]
@@ -386,8 +584,11 @@ function Renderer:draw (graph, focus, active)
     end
   end
 
-  local path = { graph.context.label or 'Universe' }
-  for i = #graph.stack, 1, -1 do table.insert(path, 1, graph.stack[i].node.label) end
+  local path = { graph.contextLabel or contextName(graph.context, 'Universe') }
+  for i = #graph.stack, 1, -1 do
+    local entry = graph.stack[i]
+    table.insert(path, 1, entry.contextLabel or contextName(entry.context or entry.node, 'Context'))
+  end
   DrawEx.TextAlpha('Share', table.concat(path, '  >  '), fontSize(14, fontScale),
     vx + 20, vy + 16, 700, 20, 0.75, 0.92, 1.0, 0.9, 0, 0)
   local rightInset = graph.infoPanelOpen and 340 or 0
@@ -399,8 +600,13 @@ function Renderer:draw (graph, focus, active)
     DrawEx.TextAlpha('Exo2Bold', 'MOCK DATA / VISUAL PROTOTYPE', fontSize(12, fontScale),
       vx + 20, vy + 44, 360, 18, 1.0, 0.65, 0.25, 0.85, 0, 0)
   end
-  DrawEx.TextAlpha('Share',
-    '[Click/Enter/A] Drill   [RMB/Backspace/X1/B] Back   [MMB] Pan   [Wheel] Zoom   [Arrows/RMB] Tilt   [F1/F2/F3] 0/15/25 deg   [Tab] Layout',
+  local hint
+  if graph.mock then
+    hint = '[Click/Enter/A] Drill   [RMB/Backspace/X1/B] Back   [MMB] Pan   [Wheel] Zoom   [Arrows/RMB] Tilt   [F1/F2/F3] 0/15/25 deg   [Tab] Layout'
+  else
+    hint = '[Click/Enter] Select/Drill   [RMB drag] Tilt   [RMB] Back   [MMB] Pan   [Wheel] Zoom   [Tab] Layout   [F1-F4] Filters'
+  end
+  DrawEx.TextAlpha('Share', hint,
     fontSize(13, fontScale), vx + 20, vy + vsy - 30, vsx - 40, 18,
     1, 1, 1, 0.6, 0.5, 0)
 

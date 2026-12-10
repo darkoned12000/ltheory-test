@@ -148,7 +148,79 @@ function HoloLayout.spiral (children)
   end
 end
 
-function HoloLayout.spatial (children)
+local function planeOf (child)
+  return child.wx or child.x or 0, child.wz or child.y or 0, child.wy or child.z or 0
+end
+
+--[[ The scale for a SPATIAL layout that does not collapse the map onto the hub.
+
+  The original rule divided every position by the SINGLE farthest node. In the
+  live sector one far gate ghost sits a full sector radius out (GraphProvider
+  places it there on purpose), so every station within a few thousand units
+  landed within a few layout units of the hub -- the pile in the screenshots.
+  The demo never showed it because its mock coordinates all live in one band.
+
+  So a robust mode (opted into by the live view) uses:
+
+    * the context's OWN extent when the caller knows it (a sector's radius, a
+      region's reach) instead of the data's extent;
+    * a trimmed percentile otherwise, so one outlier cannot set the scale;
+    * a logarithmic tail: inside `soft` the map is proportional (near bodies
+      keep their real spacing), beyond it distance compresses smoothly up to
+      the rim. Far things stay far without crushing near things.
+
+  `heightK` keeps the world Y (height) proportional to the compressed plane, so
+  the 3D tilt still reads. ]]
+function HoloLayout.spatialConfig (children, opts)
+  opts = opts or {}
+  local radius = opts.radius or 320
+  local ds, hasSpatial, maxD = {}, false, 1
+  for i = 1, #children do
+    local wx, wz = planeOf(children[i])
+    if children[i].wx or children[i].wz then hasSpatial = true end
+    local distance = math.sqrt(wx * wx + wz * wz)
+    ds[#ds + 1] = distance
+    if distance > maxD then maxD = distance end
+  end
+  if not hasSpatial then return nil end
+  table.sort(ds)
+  local function percentile (p)
+    return ds[math.max(1, math.min(#ds, math.ceil(#ds * p)))] or 0
+  end
+  local extent = opts.extent
+  if not extent or extent <= 0 then
+    extent = math.max(1, percentile(0.5), percentile(0.9) * 1.25)
+    -- A compact cloud should fill the disc rather than be blown up by a made
+    -- up extent: only trim when the farthest point really is an outlier.
+    if maxD <= extent * 1.5 then extent = math.max(1, maxD) end
+  end
+  local soft = opts.soft or math.max(1, extent * (opts.softFrac or 0.02))
+  local k = radius / math.log(1 + extent / soft)
+  return {
+    extent = extent, soft = soft, k = k, radius = radius,
+    heightK = radius / extent * 0.35,
+  }
+end
+
+function HoloLayout.spatialPoint (cfg, dx, dz, dy)
+  local distance = math.sqrt(dx * dx + dz * dz)
+  local r = cfg.k * math.log(1 + distance / cfg.soft)
+  if r > cfg.radius then r = cfg.radius end
+  local s = distance > 1e-6 and r / distance or 0
+  return dx * s, dz * s, (dy or 0) * cfg.heightK
+end
+
+function HoloLayout.spatial (children, opts)
+  if opts and opts.robust then
+    local cfg = HoloLayout.spatialConfig(children, opts)
+    if not cfg then return HoloLayout.radial(children) end
+    for i = 1, #children do
+      local child = children[i]
+      local wx, wz, wy = planeOf(child)
+      child.tx, child.ty, child.tz = HoloLayout.spatialPoint(cfg, wx, wz, wy)
+    end
+    return cfg
+  end
   local maxRadius, hasSpatial = 1, false
   for i = 1, #children do
     local child = children[i]
@@ -168,12 +240,97 @@ function HoloLayout.spatial (children)
   end
 end
 
-function HoloLayout.apply (mode, children)
-  if mode == 'spatial' then HoloLayout.spatial(children)
+function HoloLayout.apply (mode, children, opts)
+  if mode == 'spatial' then return HoloLayout.spatial(children, opts)
   elseif mode == 'cardinal' then HoloLayout.cardinal(children)
   elseif mode == 'rectilinear' then HoloLayout.rectilinear(children)
   elseif mode == 'spiral' then HoloLayout.spiral(children)
   else HoloLayout.radial(children) end
+end
+
+--[[ Push overlapping graph nodes apart in layout space.
+
+  Two rings drawn on top of each other are ONE ring. This is a small
+  position-based relaxation: every pair closer than the sum of their visual
+  radii plus a gap is pushed apart, while a spring pulls each node back toward
+  its layout anchor so a place never drifts off its true bearing. The hub (the
+  context centre) is an obstacle, not a participant: a node sitting exactly on
+  it is pushed out instead of swallowing it.
+
+  Deterministic by array order -- the live view sorts its nodes by id first. ]]
+function HoloLayout.separate (children, opts)
+  opts = opts or {}
+  local n = #children
+  if n == 0 then return end
+  local gap = opts.gap or 70
+  local iterations = opts.iterations or 24
+  local anchor = opts.anchor or 0.02
+  local hubRadius = opts.hubRadius or 0
+  local radiusScale = opts.radiusScale or 1
+  local ox, oy = {}, {}
+  for i = 1, n do ox[i], oy[i] = children[i].tx or 0, children[i].ty or 0 end
+  local function sepRadius (child)
+    return math.max(4, (child.sepRadius or child.radius or 12) * radiusScale)
+  end
+  local function sepMobility (child)
+    return math.max(0, child.sepMobility or 1)
+  end
+  for _ = 1, iterations do
+    if hubRadius > 0 then
+      for i = 1, n do
+        local c = children[i]
+        local x, y = c.tx or 0, c.ty or 0
+        local d = math.sqrt(x * x + y * y)
+        local minD = hubRadius + sepRadius(c) + gap * 0.5
+        if d < minD then
+          if d < 1e-3 then x, y, d = minD, 0, minD end
+          local push = minD - d
+          c.tx = x + x / d * push
+          c.ty = y + y / d * push
+        end
+      end
+    end
+    for i = 1, n - 1 do
+      local a = children[i]
+      local ax, ay, ar = a.tx or 0, a.ty or 0, sepRadius(a)
+      for j = i + 1, n do
+        local b = children[j]
+        local bx, by, br = b.tx or 0, b.ty or 0, sepRadius(b)
+        local dx, dy = bx - ax, by - ay
+        local minD = ar + br + gap
+        local d2 = dx * dx + dy * dy
+        if d2 < minD * minD then
+          local d = math.sqrt(d2)
+          if d < 1e-4 then
+            local angle = (i * 2.399963229728653 + j * 0.618033988749895)
+              % (math.pi * 2)
+            dx, dy, d = math.cos(angle), math.sin(angle), 1
+          end
+          local push = (minD - d) * 0.5
+          local ux, uy = dx / d, dy / d
+          local ma, mb = sepMobility(a), sepMobility(b)
+          local total = ma + mb
+          if total <= 1e-6 then total, ma, mb = 2, 1, 1 end
+          a.tx, a.ty = ax - ux * push * 2 * ma / total, ay - uy * push * 2 * ma / total
+          b.tx, b.ty = bx + ux * push * 2 * mb / total, by + uy * push * 2 * mb / total
+          ax, ay = a.tx, a.ty
+        end
+      end
+    end
+    for i = 1, n do
+      local c = children[i]
+      c.tx = (c.tx or 0) + (ox[i] - (c.tx or 0)) * anchor
+      c.ty = (c.ty or 0) + (oy[i] - (c.ty or 0)) * anchor
+    end
+  end
+  -- One final (weak) pull back toward the anchors, instead of pulling on every
+  -- iteration: a deep pile must be allowed to expand fully before it settles.
+  local settle = opts.settle or 0.05
+  for i = 1, n do
+    local c = children[i]
+    c.tx = (c.tx or 0) + (ox[i] - (c.tx or 0)) * settle
+    c.ty = (c.ty or 0) + (oy[i] - (c.ty or 0)) * settle
+  end
 end
 
 function HoloLayout.previewOffsets (spec, budget)

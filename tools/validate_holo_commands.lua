@@ -15,10 +15,22 @@ package.loaded['Game.Targeting'] = {
 }
 package.loaded['Game.Actions.TargetValidity'] = { Usable = function (e) return e and e.usable ~= false end }
 package.loaded['Game.Actions.MoveTo'] = function (target, range)
-  return { kind = 'MoveTo', target = target, range = range }
+  return { kind = 'MoveTo', target = target, range = range,
+    getName = function () return 'MoveTo' end,
+    onStop = function (self) self.stopped = true end }
 end
-package.loaded['Game.Actions.DockAt'] = function (target) return { kind = 'DockAt', target = target } end
-package.loaded['Game.Actions.TravelTo'] = function (target) return { kind = 'TravelTo', target = target } end
+package.loaded['Game.Actions.DockAt'] = function (target)
+  return { kind = 'DockAt', target = target, getName = function () return 'DockAt' end,
+    onStop = function (self) self.stopped = true end }
+end
+package.loaded['Game.Actions.TravelTo'] = function (target)
+  return { kind = 'TravelTo', target = target, getName = function () return 'TravelTo' end,
+    onStop = function (self) self.stopped = true end }
+end
+package.loaded['Game.Actions.Stop'] = function ()
+  return { kind = 'Stop', getName = function () return 'Stop' end,
+    onStop = function (self) self.stopped = true end }
+end
 package.loaded['Game.Actions.Scan'] = function (target) return { kind = 'Scan', target = target } end
 package.loaded['Game.Actions.MineAt'] = function (target, range)
   return { kind = 'MineAt', target = target, range = range }
@@ -104,5 +116,55 @@ local gate = { body = {}, gap = 0, usable = true, isWormhole = true }
 pushed = {}
 ok, why = commands:execute({ id = 'travel' }, { entity = gate })
 check('wormhole travel uses TravelTo', ok and #pushed == 1 and pushed[1].kind == 'TravelTo')
+
+local navController = { clears = 0 }
+function navController:clear () self.clears = self.clears + 1 end
+local navShip = { actions = {}, thrust = navController }
+function navShip:getCurrentAction () return self.actions[#self.actions] end
+function navShip:isIdle () return #self.actions == 0 end
+function navShip:pushAction (action)
+  self.actions[#self.actions + 1] = action
+  if action.onStart then action:onStart(self) end
+end
+function navShip:popAction ()
+  local action = table.remove(self.actions)
+  if action and action.onStop then action:onStop(self) end
+end
+function navShip:removeAction (wanted)
+  for i = #self.actions, 1, -1 do
+    if self.actions[i] == wanted then
+      local action = table.remove(self.actions, i)
+      if action.onStop then action:onStop(self) end
+      return true
+    end
+  end
+  return false
+end
+function navShip:getThrustController () return self.thrust end
+function navShip:getParent () return nil end
+function navShip:setTarget () end
+local navApp = { player = { getControlling = function () return navShip end } }
+local navCommands = Commands.Create(navApp)
+local think = { getName = function () return 'Think' end, onStop = function () end }
+navShip:pushAction(think)
+ok, why = navCommands:execute({ id = 'goto' }, { entity = { body = {}, usable = true } })
+check('Goto does not stack over a non-navigation action', ok == false and why == 'Ship is busy.')
+local oldMove = { getName = function () return 'MoveTo' end, onStop = function (self) self.stopped = true end }
+navShip:pushAction(oldMove)
+ok, why = navCommands:execute({ id = 'goto' }, { entity = { body = {}, usable = true } })
+check('Goto replaces an existing navigation action instead of stacking',
+  ok and oldMove.stopped and #navShip.actions == 2
+    and navShip:getCurrentAction():getName() == 'MoveTo')
+local navigation = navCommands:navigation()
+check('navigation status exposes the active target',
+  navigation and navigation.target and navigation.status == 'active')
+ok, why = navCommands:cancelNavigation(false)
+check('navigation cancellation removes only the nav action and clears thrust',
+  ok and #navShip.actions == 1 and navShip.actions[1] == think
+    and navController.clears == 1)
+navShip:pushAction({ getName = function () return 'MoveTo' end, onStop = function () end })
+ok, why = navCommands:cancelNavigation(true)
+check('braked navigation cancellation leaves a Stop action above prior work',
+  ok and #navShip.actions == 2 and navShip:getCurrentAction():getName() == 'Stop')
 
 finish()

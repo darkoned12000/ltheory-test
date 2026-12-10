@@ -656,6 +656,9 @@ function LTheory:onInit ()
   -- ship as the white node.
   self.nodeGraph = UI.NodeGraph.Create(self.system, {
     focusEntity = self.player and self.player:getControlling(),
+    player = self.player,
+    commands = self.holoCommands,
+    visualMode = os.getenv('PHX_CLASSIC_MAP') and 'classic' or 'holo',
     -- The sector state, shared with the HUD's panel.
     getSectorState = function () return self.sectorState end,
   })
@@ -1463,13 +1466,15 @@ function LTheory:onUpdate (dt)
   -- While flying, the player aims with the reticle; a cursor next to it is
   -- a second point-of-aim glyph and only confuses the eye. So the pointer
   -- is drawn exactly when the player is interacting with UI: a modal
-  -- screen (the menu, a popup, the station screens) always wants it, and
-  -- the debug panels want it for as long as they are open. Compute it per
-  -- frame here rather than in the widgets: they open and close through
-  -- several paths (this menu, ESC, the panel switch), and one rule they
-  -- cannot disagree with is what makes the pointer trustworthy.
+  -- screen (the menu, a popup, the station screens) always wants it, the
+  -- fullscreen map wants it even without a focused child widget, and the
+  -- debug panels want it for as long as they are open. Compute it per frame
+  -- here rather than in the widgets: they open and close through several
+  -- paths (this menu, F10, ESC, the panel switch), and one rule they cannot
+  -- disagree with is what makes the pointer trustworthy.
   self.canvas.showCursor =
     self:anyScreenOpen()
+    or (self.nodeGraph ~= nil and self.nodeGraph:isEnabled())
     or (self.debugWindow ~= nil and self.debugWindow:isEnabled() or false)
     -- DOCKED IS UI TOO: the market window is clickable, and without this
     -- the player docked at a station had no pointer at all.
@@ -1910,11 +1915,208 @@ function LTheory:onUpdate (dt)
     self.sectorState = nil
   end
   self.canvas:update(dt)
+  self:updateHoloLiveTest(dt)
+end
+
+function LTheory:updateHoloLiveTest (dt)
+  if not os.getenv('PHX_HOLO_LIVE_TEST') or self.__holoLiveFailed then return end
+  self.__holoLiveT = (self.__holoLiveT or 0) + dt
+  local t = self.__holoLiveT
+  local openDelay = tonumber(os.getenv('PHX_HOLO_LIVE_DELAY') or '') or 2.0
+  if self.__holoLiveStage and self.nodeGraph:isEnabled() then
+    -- SDL mouse warping is unreliable under the headless backend; seed the
+    -- Canvas pointer after its input update so cursor captures remain visible.
+    self.canvas.state.mousePosX = math.floor(self.resX * 0.5)
+    self.canvas.state.mousePosY = math.floor(self.resY * 0.5)
+  end
+  local function fail (message)
+    self.__holoLiveFailed = true
+    printf('[HOLOLIVE] FAIL: ' .. message)
+    self:quit()
+  end
+  if self.__holoLiveStage == nil and t >= openDelay then
+    self.__holoLiveStage = 1
+    if self.menu then
+      self.menu:close()
+      self.menu:completeFade()
+    end
+    self.nodeGraph:enable()
+    self.nodeGraph:completeFade()
+    if self.nodeGraph.visualMode ~= 'holo' or not self.nodeGraph.holoView then
+      fail('live NodeGraph did not enter Holo mode') return
+    end
+    self.__holoCursorBaseline = self:anyScreenOpen()
+      or (self.debugWindow ~= nil and self.debugWindow:isEnabled() or false)
+      or (self.masterControl ~= nil and self.masterControl:isPlayerDocked())
+    local canvas = self.canvas
+    local drawCursor = canvas.drawCursor
+    canvas.drawCursor = function (self, state)
+      self.__holoCursorDrawn = { x = state.mousePosX, y = state.mousePosY,
+        show = self.showCursor, enabled = self.enabled }
+      return drawCursor(self, state)
+    end
+    printf('[HOLOLIVE] PASS: live F10 graph entered Holo mode')
+  elseif self.__holoLiveStage == 1 and t >= 3.0 then
+    self.__holoLiveStage = 2
+    if not self.canvas.showCursor then fail('F10 map cursor is hidden') return end
+    local drawn = self.canvas.__holoCursorDrawn
+    if not drawn or not drawn.show or not drawn.enabled or drawn.enabled <= 0 then
+      fail('F10 map cursor did not reach the Canvas draw boundary') return
+    end
+    printf('[HOLOLIVE] PASS: cursor draw reached Canvas at %.0f,%.0f', drawn.x, drawn.y)
+    local count = 0
+    for _ in pairs(self.nodeGraph.nodes) do count = count + 1 end
+    local state = self.nodeGraph.holoView.state
+    if count == 0 or not state or not state.fieldState then
+      fail('live graph did not seed nodes/view state') return
+    end
+    if state.layoutMode ~= 'spatial' or not state.hubVis then
+      fail('live sector did not use the demo-style spatial context/hub layout') return
+    end
+    if not state or not state.fieldState or #state.fieldState.clusters ~= 0 then
+      fail('live asteroid field should be plain dots, not aggregate clusters') return
+    end
+    for i = 1, #state.activeNodes do
+      if state.activeNodes[i].data and state.activeNodes[i].data.cat == 'rock' then
+        fail('asteroids must stay in the field layer, never the graph') return
+      end
+    end
+    local savedZoom = self.nodeGraph.zoom
+    self.nodeGraph.zoom = (self.nodeGraph._zFit or self.nodeGraph.zoom) * 4
+    self.nodeGraph.holoView:update(self.nodeGraph)
+    state = self.nodeGraph.holoView.state
+    self.nodeGraph.zoom = savedZoom
+    self.nodeGraph.holoView:update(self.nodeGraph)
+    if #state.fieldState.clusters ~= 0 then
+      fail('close zoom turned the asteroid dots into aggregate clusters') return
+    end
+    local ship = self.player and self.player:getControlling()
+    local current = ship and ship.getCurrentAction and ship:getCurrentAction()
+    printf('[HOLOLIVE] PASS: live data seeded -- %d nodes, asteroid dot field (%d dots), spatial context/hub (action %s)',
+      count, #state.fieldState.points, current and current.getName and current:getName() or 'idle')
+    self.__holoCaptureRequested = true
+  elseif self.__holoLiveStage == 2 and t >= 4.0 then
+    self.__holoLiveStage = 3
+    local selected
+    for id, n in pairs(self.nodeGraph.nodes) do
+      if n.entity and n.entity.hasMarket and n.entity:hasMarket() then selected = n; break end
+    end
+    if not selected then fail('no live market station found') return end
+    self.nodeGraph.focus = selected.id
+    self.nodeGraph:refreshHoloInfo()
+    if not self.nodeGraph.holoInfoPanel.subject
+      or self.nodeGraph.holoInfoPanel.subject.entity ~= selected.entity then
+      fail('live selection did not open the real info panel') return
+    end
+    printf('[HOLOLIVE] PASS: live station selection opened real info/actions')
+    self.__holoCaptureRequested = true
+  elseif self.__holoLiveStage == 3 and t >= 5.0 then
+    self.__holoLiveStage = 4
+    local gotoButton
+    for i = 1, #self.nodeGraph.holoInfoPanel.actionButtons do
+      local button = self.nodeGraph.holoInfoPanel.actionButtons[i]
+      if button.action.id == 'goto' then gotoButton = button end
+    end
+    if not gotoButton then fail('live station Goto action missing') return end
+    gotoButton:click()
+    local ship = self.player and self.player:getControlling()
+    local okAction, current = pcall(function () return ship and ship:getCurrentAction() end)
+    if not okAction or not current or not current.getName
+      or current:getName():sub(1, 6) ~= 'MoveTo' then
+      fail('live Goto did not push MoveTo') return
+    end
+    printf('[HOLOLIVE] PASS: live Goto button pushed MoveTo')
+    self.__holoCaptureRequested = true
+  elseif self.__holoLiveStage == 4 and t >= 6.0 then
+    self.__holoLiveStage = 5
+    if not self.nodeGraph:drillOut() or not self.nodeGraph.galaxyLevel then
+      fail('backing out of the sector did not enter the galaxy') return
+    end
+    printf('[HOLOLIVE] PASS: sector back entered the galaxy')
+  elseif self.__holoLiveStage == 5 and t >= 6.3 then
+    self.__holoLiveStage = 6
+    local sectors, currentSector, otherSector = 0, nil, nil
+    for _, n in pairs(self.nodeGraph.nodes) do
+      if n.cat == 'sector' then
+        sectors = sectors + 1
+        if n.current then currentSector = n elseif not otherSector then otherSector = n end
+      end
+    end
+    if sectors == 0 then fail('galaxy view did not seed connected sectors') return end
+    if not currentSector or not otherSector or currentSector.color == otherSector.color then
+      fail('galaxy current sector is not distinctly colorized') return
+    end
+    local state = self.nodeGraph.holoView.state
+    local currentVis
+    for i = 1, #state.activeNodes do
+      if state.activeNodes[i].id == currentSector.id then currentVis = state.activeNodes[i] end
+    end
+    if state.layoutMode ~= 'spatial' or not currentVis
+      or math.abs(currentVis.x) > 1e-6 or math.abs(currentVis.y) > 1e-6 then
+      fail('galaxy did not preserve seeded spatial geometry around the current sector') return
+    end
+    printf('[HOLOLIVE] PASS: galaxy view seeded %d connected sectors with sparse spatial topology',
+      sectors)
+    self.__holoOtherSector = otherSector
+    self.__holoCaptureRequested = true
+  elseif self.__holoLiveStage == 6 and t >= 6.9 then
+    self.__holoLiveStage = 7
+    local otherSector = self.__holoOtherSector
+    if not otherSector or not otherSector.contextId then
+      fail('galaxy sector has no drill context') return
+    end
+    self.__holoDrillSector = otherSector
+    local beforeIndex = self.sectorIndex
+    if not self.nodeGraph:tryDrill(otherSector) then
+      fail('double-click drill path rejected the sector context') return
+    end
+    if self.nodeGraph.galaxyLevel or not self.nodeGraph.context.isSectorContext then
+      fail('sector drill did not enter a read-only sector context') return
+    end
+    if self.sectorIndex ~= beforeIndex then
+      fail('map sector drill incorrectly travelled the player') return
+    end
+    printf('[HOLOLIVE] PASS: sector double-click path opened %s without travelling', otherSector.label)
+  elseif self.__holoLiveStage == 7 and t >= 7.4 then
+    self.__holoLiveStage = 8
+    local state = self.nodeGraph.holoView.state
+    local regions = 0
+    for id in pairs(self.nodeGraph.nodes) do
+      if id:find(':region:', 1, true) then regions = regions + 1 end
+    end
+    if regions == 0 or state.layoutMode ~= 'spatial' or not state.hubVis then
+      fail('remote sector preview did not seed its region layout') return
+    end
+    printf('[HOLOLIVE] PASS: remote sector preview seeded %d regions with a context hub', regions)
+    self.__holoCaptureRequested = true
+  elseif self.__holoLiveStage == 8 and t >= 7.9 then
+    self.__holoLiveStage = 9
+    if not self.nodeGraph:drillOut() or not self.nodeGraph.galaxyLevel then
+      fail('Back did not restore the galaxy after sector preview') return
+    end
+    printf('[HOLOLIVE] PASS: Back restored the galaxy after sector preview')
+  elseif self.__holoLiveStage == 9 and t >= 8.2 then
+    self.__holoLiveStage = 10
+    self.nodeGraph:disable()
+    self.nodeGraph:completeFade()
+  elseif self.__holoLiveStage == 10 and t >= 8.6 then
+    self.__holoLiveStage = 11
+    if self.canvas.showCursor ~= self.__holoCursorBaseline then
+      fail('closing the map did not restore the normal cursor policy') return
+    end
+    printf('[HOLOLIVE] PASS: closing the map restored normal cursor behavior')
+    printf('[HOLOLIVE] ALL CHECKS PASSED')
+    self:quit()
+  end
 end
 
 function LTheory:onDraw ()
   self.hasDrawn = true
   self.canvas:draw(self.resX, self.resY)
+  if self.__holoCaptureRequested then
+    self.__holoCaptureRequested = false
+    ScreenCap()
+  end
 end
 
 return LTheory

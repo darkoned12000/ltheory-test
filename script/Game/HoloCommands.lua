@@ -9,6 +9,13 @@ Commands.__index = Commands
 local RANGE_REASON = 'You are not within range to perform action.'
 local DOCK_RANGE = 500
 
+local function navigationAction (action)
+  if not action or not action.getName then return false end
+  local name = action:getName()
+  return name:sub(1, 6) == 'MoveTo' or name:sub(1, 6) == 'DockAt'
+    or name:sub(1, 8) == 'TravelTo'
+end
+
 function Commands.Create (app)
   return setmetatable({ app = app }, Commands)
 end
@@ -32,6 +39,42 @@ function Commands:range (target, range)
   return true
 end
 
+function Commands:prepareNavigation ()
+  local ship = self:ship()
+  local current = ship.getCurrentAction and ship:getCurrentAction()
+  if current and not navigationAction(current) then return false, 'Ship is busy.' end
+  if current and ship.removeAction then ship:removeAction(current) end
+  return true
+end
+
+function Commands:cancelNavigation (brake)
+  local ship = self:ship()
+  local actions = ship.actions or {}
+  local target
+  for i = #actions, 1, -1 do
+    if navigationAction(actions[i]) then target = actions[i]; break end
+  end
+  if not target then return false, 'No navigation action.' end
+  if ship.removeAction then ship:removeAction(target)
+  elseif ship.getCurrentAction and ship:getCurrentAction() == target then ship:popAction() end
+  local controller = ship.getThrustController and ship:getThrustController()
+  if controller then controller:clear() end
+  if brake then ship:pushAction(require('Game.Actions.Stop')()) end
+  return true, brake and 'Navigation cancelled; braking.' or 'Navigation cancelled.'
+end
+
+function Commands:navigation ()
+  local ship = self:ship()
+  local action = ship.getCurrentAction and ship:getCurrentAction()
+  if not navigationAction(action) then return nil end
+  local target = action.target or action.gate
+  local gap = target and Targeting.SurfaceGap(target, ship)
+  local speed = ship.getTopSpeed and ship:getTopSpeed()
+  return { action = action, target = target,
+    status = action.cancelled and 'cancelled' or (action.completed and 'complete' or 'active'),
+    distance = gap, eta = gap and speed and speed > 0 and gap / speed or nil }
+end
+
 function Commands:execute (action, node)
   if not action or not action.id then return false, 'Invalid action.' end
   local target = self:target(node)
@@ -41,6 +84,8 @@ function Commands:execute (action, node)
 
   if id == 'goto' then
     if not target or not TargetValidity.Usable(target) then return false, 'Target is not usable.' end
+    local prepared, prepareWhy = self:prepareNavigation()
+    if not prepared then return false, prepareWhy end
     local MoveTo = require('Game.Actions.MoveTo')
     ship:pushAction(MoveTo(target, action.range or 100))
     if ship.setTarget then ship:setTarget(target) end
@@ -80,10 +125,14 @@ function Commands:execute (action, node)
     local ok, why = self:range(target, DOCK_RANGE)
     if not ok then return false, why end
     if ship.getParent and ship:getParent() == target then return false, 'Already docked.' end
+    local prepared, prepareWhy = self:prepareNavigation()
+    if not prepared then return false, prepareWhy end
     ship:pushAction(require('Game.Actions.DockAt')(target))
     return true, 'Docking approach started.'
   elseif id == 'travel' then
     if not target or not target.isWormhole then return false, 'Target is not a jumpgate.' end
+    local prepared, prepareWhy = self:prepareNavigation()
+    if not prepared then return false, prepareWhy end
     ship:pushAction(require('Game.Actions.TravelTo')(target))
     return true, 'Jumpgate approach started.'
   elseif id == 'trade' or id:match('^buy:') or id:match('^sell:') then

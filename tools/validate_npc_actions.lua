@@ -131,6 +131,36 @@ ship.steeredTo = nil
 DockAt(target):onUpdateActive(ship, 1 / 60)
 check('DockAt uses propulsion instead of teleporting', ship.teleports == 0 and ship.steeredTo ~= nil)
 
+local function navShip (distance)
+  local controller = { clears = 0 }
+  function controller:clear () self.clears = self.clears + 1 end
+  local e = {
+    getMinDistance = function () return distance end,
+    getForward = function () return vec(1, 0, 0) end,
+    getUp = function () return vec(0, 1, 0) end,
+    getThrustController = function () return controller end,
+    popAction = function (self)
+      self.popped = true
+      if self.current then self.current:onStop(self) end
+    end,
+  }
+  return e, controller
+end
+local arrived, arrivedController = navShip(50)
+local arriveAction = MoveTo(target, 100)
+arrived.current = arriveAction
+arriveAction:onUpdateActive(arrived, 1 / 60)
+check('MoveTo completes at its surface-gap range and clears thrust',
+  arrived.popped and arriveAction.completed and arrivedController.clears == 1)
+local lost, lostController = navShip(1000)
+local lostAction = MoveTo(target, 100)
+lost.current = lostAction
+target.deleted = true
+lostAction:onUpdateActive(lost, 1 / 60)
+check('MoveTo cancels safely when its target disappears',
+  lost.popped and lostAction.cancelled and lostController.clears == 1 and lost.steeredTo == nil)
+target.deleted = false
+
 local item = { getMass = function () return 1 end, getName = function () return 'Test Ore' end }
 local yield = { item = item, size = 1 }
 local asteroid = {

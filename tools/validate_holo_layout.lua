@@ -117,6 +117,47 @@ for i = 1, #logical do
 end
 check('spatial layout falls back instead of collapsing logical nodes', not collapsed)
 
+-- Robust scale: one far outlier must not crush the near cluster.
+local function family ()
+  return {
+    { id = 'a', wx = 100, wz = 0 },
+    { id = 'b', wx = 0, wz = 200 },
+    { id = 'c', wx = 60000, wz = 0 },
+  }
+end
+local legacyNodes = family()
+Layout.apply('spatial', legacyNodes)
+local robustNodes = family()
+local cfg = Layout.apply('spatial', robustNodes, { robust = true, extent = 60000 })
+local function radiusOf (n) return math.sqrt(n.tx ^ 2 + n.ty ^ 2) end
+check('robust spatial scale is much larger than the outlier-crushed legacy scale',
+  cfg and cfg.extent == 60000 and radiusOf(robustNodes[1]) > radiusOf(legacyNodes[1]) * 5,
+  string.format('legacy %.2f -> robust %.2f', radiusOf(legacyNodes[1]), radiusOf(robustNodes[1])))
+check('robust spatial scale clamps the far outlier to the rim',
+  math.abs(radiusOf(robustNodes[3]) - 320) < 1e-6, radiusOf(robustNodes[3]))
+
+local packed = {}
+for i = 1, 10 do packed[i] = { id = tostring(i), tx = 0, ty = 0, sepRadius = 14 } end
+Layout.separate(packed, { gap = 60, hubRadius = 26 })
+local minD = math.huge
+for i = 1, #packed do
+  for j = i + 1, #packed do
+    local dx, dy = packed[i].tx - packed[j].tx, packed[i].ty - packed[j].ty
+    minD = math.min(minD, math.sqrt(dx * dx + dy * dy))
+  end
+  minD = math.min(minD, math.sqrt(packed[i].tx ^ 2 + packed[i].ty ^ 2))
+end
+check('separation pushes a stacked pile apart and clears the hub',
+  minD > 40, string.format('min distance %.1f', minD))
+local packed2 = {}
+for i = 1, 10 do packed2[i] = { id = tostring(i), tx = 0, ty = 0, sepRadius = 14 } end
+Layout.separate(packed2, { gap = 60, hubRadius = 26 })
+local same = true
+for i = 1, 10 do
+  if packed[i].tx ~= packed2[i].tx or packed[i].ty ~= packed2[i].ty then same = false end
+end
+check('separation is deterministic', same)
+
 local previewPoints = {}
 for i = 1, 40 do previewPoints[i] = { x = i, y = i * 0.5, z = -i } end
 local preview = Layout.previewOffsets({ layout = 'spatial', points = previewPoints }, 12)

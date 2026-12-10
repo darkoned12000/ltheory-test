@@ -93,6 +93,32 @@ function GraphProvider.system (opts)
   -- inferred from `.name` alone: a named sector root would then be treated as
   -- a zone and skip member suppression (leaking every zone member into the
   -- sector view).
+  local function sectorRegions (sec)
+    if not sec then return nil end
+    local Sector = rawget(_G, 'Sector')
+    if not Sector then
+      local ok, api = pcall(require, 'Game.Region')
+      if ok then Sector = api end
+    end
+    if not Sector or not Sector.Region or not Sector.Region.place then return nil end
+    return Sector.Region.place(sec.seed, sec.center, sec.radius)
+  end
+
+  local function sectorPreview (sec)
+    if sec._holoPreview then return sec._holoPreview end
+    local regions = sectorRegions(sec)
+    if not regions then return nil end
+    local points = {}
+    for i = 1, #regions do
+      local r = regions[i]
+      points[i] = { id = 'sector:' .. sec.index .. ':region:' .. r.index,
+        x = r.center.x - sec.center.x, y = r.center.y - sec.center.y,
+        z = r.center.z - sec.center.z }
+    end
+    sec._holoPreview = { layout = 'spatial', points = points }
+    return sec._holoPreview
+  end
+
   -- The GALAXY level: the sectors are the nodes.
   --
   -- The old Limit Theory's map was ONE node graph, and the galaxy was its
@@ -105,18 +131,52 @@ function GraphProvider.system (opts)
     local out = P._units
     if not out then out = {}; P._units = out end
     for i = #out, 1, -1 do out[i] = nil end
+    local current = sectors and sectors[(currentIndex or 0) + 1] or sectors and sectors[1]
+    local cx = current and current.center.x or 0
+    local cy = current and (current.center.y or 0) or 0
+    local cz = current and current.center.z or 0
     for _, sec in ipairs(sectors or {}) do
       local r = sec.radius or 60000
+      local regions = sectorRegions(sec)
+      local count = regions and #regions or 0
       out[#out + 1] = {
         id    = 'sector:' .. sec.index,
+        contextId = 'sector:' .. sec.index,
+        drillable = true,
         major = true,
         cat   = 'sector',
-        x = sec.center.x, y = sec.center.z,
+        x = sec.center.x, y = sec.center.z, wy = sec.center.y or 0,
+        layoutX = sec.center.x - cx, layoutY = sec.center.z - cz,
+        layoutZ = (sec.center.y or 0) - cy,
         r = r,
+        current = sec.index == currentIndex,
         label = sec.name .. (sec.index == currentIndex and '  (you are here)' or ''),
+        preview = sectorPreview(sec),
+        info = { title = sec.name, subtitle = 'Sector',
+          description = count > 0 and string.format('%d seeded regions with their own places, lanes, and jumpgates.', count)
+            or 'A seeded sector with deterministic places and jumpgate connections.',
+          preview = 'region', stats = {
+            { label = 'Regions', value = tostring(count) },
+            { label = 'Sector seed', value = tostring(sec.seed) },
+          } },
+        actions = { { id = 'drill', label = 'Open Sector' } },
       }
     end
     return out
+  end
+
+  -- Resolve an entity-less galaxy node into either the live current system or
+  -- a read-only seeded sector context. Browsing never enters/regenerates a world.
+  function P.resolveContext (id, sectors, liveSystem, currentIndex)
+    local index = tonumber(tostring(id):match('^sector:(%d+)$'))
+    if not index then return nil end
+    sectors = sectors or (getSectors and getSectors())
+    local sec = sectors and sectors[index + 1]
+    if not sec then return nil end
+    if liveSystem and currentIndex ~= nil and sec.index == currentIndex then return liveSystem end
+    return { id = id, label = sec.name, name = sec.name, isSectorContext = true,
+      sector = sec, sectors = sectors, layout = 'spatial',
+      hasChildren = function () return true end }
   end
 
   -- Which sector the player is in. The provider is per-NodeGraph, so this is
@@ -125,17 +185,67 @@ function GraphProvider.system (opts)
 
   -- The links between the sectors: the jumpgates.
   function P.galaxyLinks (sectors)
-    local out = {}
+    local out, seen = {}, {}
     local SectorGraph = require('Game.SectorGraph')
     for _, sec in ipairs(sectors or {}) do
       for _, g in ipairs(SectorGraph.gates(sectors, sec.index)) do
-        out[#out + 1] = {
-          a = 'sector:' .. sec.index,
-          b = 'sector:' .. g.partner,
-          kind = 'warp',
-          label = g.otherName,
-        }
+        local lo, hi = math.min(sec.index, g.partner), math.max(sec.index, g.partner)
+        local key = lo .. ':' .. hi
+        if not seen[key] then
+          seen[key] = true
+          out[#out + 1] = {
+            a = 'sector:' .. sec.index,
+            b = 'sector:' .. g.partner,
+            kind = 'warp',
+            label = g.otherName,
+          }
+        end
       end
+    end
+    return out
+  end
+
+  function P.sectorChildren (ctx)
+    local out = P._units
+    if not out then out = {}; P._units = out end
+    for i = #out, 1, -1 do out[i] = nil end
+    local sec = ctx.sector
+    local regions = sectorRegions(sec) or {}
+    local radius = math.max(1, sec.radius or 60000)
+    for i = 1, #regions do
+      local r = regions[i]
+      out[#out + 1] = {
+        id = ctx.id .. ':region:' .. r.index,
+        entity = nil, major = true, cat = 'station',
+        x = r.center.x, y = r.center.z, wy = r.center.y,
+        layoutX = (r.center.x - sec.center.x) / radius * 320,
+        layoutY = (r.center.z - sec.center.z) / radius * 320,
+        layoutZ = (r.center.y - sec.center.y) / radius * 90,
+        r = 18, label = r.name,
+        info = { title = r.name, subtitle = tostring(r.kind or 'region') .. ' region',
+          description = 'A deterministic seeded region with its own environmental character and place.',
+          preview = 'region', stats = {
+            { label = 'Kind', value = tostring(r.kind or 'unknown') },
+            { label = 'Reach', value = string.format('%.0f u', r.reach or 0) },
+          } },
+      }
+    end
+    local SectorGraph = require('Game.SectorGraph')
+    for _, gate in ipairs(SectorGraph.gates(ctx.sectors or {}, sec.index)) do
+      out[#out + 1] = {
+        id = ctx.id .. ':gate:' .. gate.partner,
+        entity = nil, major = true, cat = 'jumpgate',
+        x = gate.self.x, y = gate.self.z, wy = gate.self.y,
+        layoutX = (gate.self.x - sec.center.x) / radius * 320,
+        layoutY = (gate.self.z - sec.center.z) / radius * 320,
+        layoutZ = (gate.self.y - sec.center.y) / radius * 90,
+        r = 16, label = gate.otherName .. ' Wormhole',
+        info = { title = gate.otherName .. ' Wormhole', subtitle = 'Jumpgate',
+          description = 'A seeded jumpgate endpoint. Physical travel still requires docking with a live gate.',
+          preview = 'station', stats = {
+            { label = 'Destination', value = gate.otherName },
+          } },
+      }
     end
     return out
   end
@@ -144,6 +254,7 @@ function GraphProvider.system (opts)
     local out = P._units
     if not out then out = {}; P._units = out end
     for i = #out, 1, -1 do out[i] = nil end
+    if ctx.isSectorContext then return P.sectorChildren(ctx) end
     local ctxIsZone = (not isRoot) and ctx.name ~= nil
     local memberOfZone = P._memberOfZone
     if not memberOfZone then memberOfZone = {}; P._memberOfZone = memberOfZone end
@@ -293,9 +404,20 @@ function GraphProvider.system (opts)
     return out
   end
 
+  function P.sectorLinks (ctx, nodes)
+    local out = {}
+    for id, node in pairs(nodes) do
+      if id:find(':region:', 1, true) then
+        out[#out + 1] = { a = '__hub', b = id, kind = 'lane', label = node.label }
+      end
+    end
+    return out
+  end
+
   -- Edges: sockets (child plugs) + parent hierarchy + economy jobs. Only links
   -- whose BOTH endpoints are seeded draw, so the sector root cannot starburst.
   function P.links (ctx, nodes)
+    if ctx.isSectorContext then return P.sectorLinks(ctx, nodes) end
     local out, n = {}, 0
     local function link (a, b, kind, job)
       if a and b and nodes[a.id] and nodes[b.id] and a.id ~= b.id then
@@ -347,6 +469,23 @@ function GraphProvider.system (opts)
       end
     end
 
+    -- The sector hub-to-region star is real containment/topology, not a
+    -- fallback spoke to every ship. Classic rendering ignores the virtual
+    -- __hub endpoint because it is not in the node table; Holo resolves it.
+    if ctx.getZones then
+      local okZ, zones = pcall(ctx.getZones, ctx)
+      if okZ and zones then
+        for _, zone in ipairs(zones) do
+          for id, node in pairs(nodes) do
+            if node.entity == zone then
+              out[#out + 1] = { a = '__hub', b = id, kind = 'lane', label = zone.name }
+              break
+            end
+          end
+        end
+      end
+    end
+
     if ctx.hasEconomy and ctx:hasEconomy() then
       local eco = ctx:getEconomy()
       -- CAPPED. Every mine job in the sector is an edge, and a sector with a
@@ -382,6 +521,7 @@ function GraphProvider.system (opts)
   -- Drillable: has children AND at least one child can seed (has a body).
   -- Factory socket children (turrets/thrusters) are bodyless -> no drill.
   function P.drillable (entity)
+    if entity and entity.isSectorContext then return true end
     if not (entity and entity.hasChildren and entity:hasChildren()) then return false end
     -- Ships drill into components -> that belongs to the ship-systems /
     -- inventory view, not the sector map. Ships are not drill targets here.

@@ -372,10 +372,11 @@ static int    s_wShader = -1;                       /* Run key: shader enum. */
 static BlendMode s_wBlend = BlendMode_Additive;     /* Run key: blend. */
 static bool   s_wFlushing = false;
 
-static char const* const s_wFrag[WidgetShader_Ring + 1] = {
+static char const* const s_wFrag[WidgetShader_Point + 1] = {
   "fragment/ui/box", "fragment/ui/line", "fragment/ui/panel", "fragment/ui/ring",
+  "fragment/ui/fieldpoint",
 };
-static Shader* s_wProg[WidgetShader_Ring + 1] = { nullptr, nullptr, nullptr, nullptr };
+static Shader* s_wProg[WidgetShader_Point + 1] = { nullptr, nullptr, nullptr, nullptr, nullptr };
 
 static void Draw_WidgetBind () {
   if (!s_wVbo) GLCALL(glGenBuffers(1, &s_wVbo));
@@ -428,7 +429,7 @@ static void Draw_WidgetEmit () {
   s_wCount = 0;
   s_wShader = -1;
   if (count == 0) return;
-  if (shaderIdx < WidgetShader_Box || shaderIdx > WidgetShader_Ring) return;
+  if (shaderIdx < WidgetShader_Box || shaderIdx > WidgetShader_Point) return;
 
   if (!s_wProg[shaderIdx])
     s_wProg[shaderIdx] = Shader_Load("vertex/ui/widget", s_wFrag[shaderIdx]);

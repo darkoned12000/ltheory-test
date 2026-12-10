@@ -42,7 +42,7 @@ function HoloButton:onDraw (focus, active)
     disabled and 0.38 or 0.90, disabled and 0.48 or 0.96, disabled and 0.58 or 1.0,
     1, 0, 0)
   if disabled and self.action.reason then
-    DrawEx.TextAlpha('Share', self.action.reason, 9, x + sx * 0.42, y + 9,
+    DrawEx.TextAlpha('Share', tostring(self.action.reason), 9, x + sx * 0.42, y + 9,
       sx * 0.54 - 10, 12, 0.55, 0.62, 0.68, 0.90, 1, 0)
   end
 end
@@ -174,7 +174,7 @@ function InfoPanel:activateAction (action)
   if not action or action.enabled == false then return false end
   if action.submenu then
     self.menuStack[#self.menuStack + 1] = {
-      title = action.submenu.title or action.label or 'Actions',
+      title = tostring(action.submenu.title or action.label or 'Actions'),
       actions = action.submenu.actions or {},
     }
     self.menuTitle = self.menuStack[#self.menuStack].title
@@ -189,7 +189,7 @@ end
 function InfoPanel:menuBack ()
   if #self.menuStack == 0 then return false end
   self.menuStack[#self.menuStack] = nil
-  self.menuTitle = #self.menuStack > 0 and self.menuStack[#self.menuStack].title or ''
+  self.menuTitle = #self.menuStack > 0 and tostring(self.menuStack[#self.menuStack].title) or ''
   self.status = ''
   self:rebuildActions()
   return true
@@ -210,8 +210,8 @@ function InfoPanel:setSubject (node)
   end
 
   local info = node.info or {}
-  self.title = info.title or node.label or node.id or 'Object'
-  self.subtitle = info.subtitle or node.sublabel or node.cat or 'Node'
+  self.title = tostring(info.title or node.label or node.id or 'Object')
+  self.subtitle = tostring(info.subtitle or node.sublabel or node.cat or 'Node')
   self.description = info.description or ''
   self.stats = info.stats or {}
   self.actions = node.actions or {}
@@ -238,7 +238,7 @@ function InfoPanel:rebuildActions ()
   for i = 1, count do
     local action = actions[i]
     local button = setmetatable({
-      text = action.label or action.id,
+      text = tostring(action.label or action.id),
       action = action,
       originX = 0, originY = 0, x = 16, y = 0, sx = 288, sy = 28,
       fixedSX = 288, fixedSY = 28, align = false, clamp = false,
@@ -297,8 +297,14 @@ function InfoPanel:onDraw (focus, active)
     0.40, 0.78, 0.96, 0.92, 0, 0)
   local preview = node.info and node.info.preview or nil
   local previewKind = type(preview) == 'table' and preview.kind or preview
+  -- A live node always previews its real mesh, even when the provider only
+  -- supplied a symbolic kind ('station', 'region', ...).
+  local descriptor = preview
+  if node.entity and (type(preview) ~= 'table' or not preview.entity) then
+    descriptor = { kind = previewKind or node.cat or 'object', entity = node.entity }
+  end
   schematic(previewKind or node.cat or 'object',
-    x + 16, y + 54, sx - 32, 120, Engine.GetTime(), preview)
+    x + 16, y + 54, sx - 32, 120, Engine.GetTime(), descriptor)
 
   local lines = wrapText(self.description, 42, 3)
   for i = 1, #lines do
@@ -308,7 +314,7 @@ function InfoPanel:onDraw (focus, active)
   for i = 1, math.min(2, #self.stats) do
     local stat = self.stats[i]
     local value = stat.getValue and stat.getValue() or stat.value
-    DrawEx.TextAlpha('Share', stat.label, 11, x + 16, y + 236 + (i - 1) * 17,
+    DrawEx.TextAlpha('Share', tostring(stat.label), 11, x + 16, y + 236 + (i - 1) * 17,
       sx * 0.5 - 20, 14, 0.45, 0.68, 0.82, 0.90, 0, 0)
     DrawEx.TextAlpha('Exo2Bold', tostring(value), 11, x + sx * 0.5, y + 236 + (i - 1) * 17,
       sx * 0.5 - 16, 14, 0.72, 0.94, 1.0, 0.96, 1, 0)

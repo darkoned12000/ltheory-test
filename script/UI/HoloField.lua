@@ -48,6 +48,12 @@ function Field.Build (nodes, opts)
     byId[point.id] = point
   end
   table.sort(points, function (a, b) return a.id < b.id end)
+  -- A plain point cloud (the live asteroid field) has no aggregate layer: no
+  -- cluster rings, no per-cluster labels. Skipping the grouping also keeps a
+  -- few thousand live rocks cheap to rebuild while chunks stream in.
+  if opts.clusters == false then
+    return { points = points, clusters = {}, byId = byId, clusterById = {} }
+  end
 
   local groups, order = {}, {}
   for i = 1, #points do
@@ -92,6 +98,15 @@ end
 function Field.LOD (field, zoom, selectedId, opts)
   opts = opts or {}
   local maxPoints = math.max(0, opts.maxPoints or 4096)
+  -- Plain mode is a dot cloud at every zoom: the field never turns into
+  -- aggregate rings, it just thins with distance and the point budget.
+  if opts.plain then
+    return {
+      points = capped(field.points, maxPoints, selectedId),
+      clusters = {}, pointAlpha = 1, clusterAlpha = 0,
+      selectedId = selectedId, lod = 'points',
+    }
+  end
   local maxClusters = math.max(0, opts.maxClusters or 256)
   local t = clamp((zoom - 0.75) / (1.60 - 0.75), 0, 1)
   local clusterAlpha, pointAlpha = 1 - t, t

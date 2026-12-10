@@ -152,6 +152,20 @@ for i = 1, #texts do
 end
 check('preview descriptors accept a live entity reference', descriptorPreview)
 
+node.info.title, node.info.subtitle = 456, 789
+node.info.stats[1].label = 101
+panel:setSubject(nil)
+panel:setSubject(node)
+panel:onDraw(nil, nil)
+local numericTitle, numericSubtitle, numericStat = false, false, false
+for i = 1, #texts do
+  if texts[i][2] == '456' then numericTitle = true end
+  if texts[i][2] == '789' then numericSubtitle = true end
+  if texts[i][2] == '101' then numericStat = true end
+end
+check('numeric info-panel fields are normalized to strings',
+  numericTitle and numericSubtitle and numericStat)
+
 panel:close()
 check('close hides the panel, resets submenus, and notifies the owner',
   panel.subject == nil and panel.enabledT == 0 and #panel.menuStack == 0

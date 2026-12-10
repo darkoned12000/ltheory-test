@@ -7,7 +7,7 @@ local root = src:gsub('/tools/validate_holo_renderer%.lua$', '')
 if root == src then root = '.' end
 package.path = root .. '/script/?.lua;' .. package.path
 
-local widgetRects, lines, texts, shaderModes, panels = {}, {}, {}, {}, {}
+local widgetRects, lines, texts, shaderModes, panels, dashes = {}, {}, {}, {}, {}, {}
 local shaderStarts, shaderStops, rawRects = 0, 0, 0
 local clipPushes, clipPops, clipRects = 0, 0, {}
 local shader = {}
@@ -29,6 +29,7 @@ _G.Draw = { Rect = function () rawRects = rawRects + 1 end,
 _G.DrawEx = {
   GetAlpha = function () return 1 end,
   Line = function (...) lines[#lines + 1] = { ... } end,
+  Dash = function (...) dashes[#dashes + 1] = { ... } end,
   TextAlpha = function (...) texts[#texts + 1] = { ... } end,
   Panel = function (...) panels[#panels + 1] = { ... } end,
 }
@@ -116,6 +117,9 @@ check('graph drawing pushes and pops one combined widget clip',
   clipPushes == 1 and clipPops == 1 and clipRects[1]
     and clipRects[1][1] == 0 and clipRects[1][2] == 0
     and clipRects[1][3] == 1000 and clipRects[1][4] == 800)
+check('live Holo backdrop suppresses underlying game/debug geometry',
+  panels[1] and panels[1][5] and panels[1][5].a >= 0.99,
+  panels[1] and panels[1][5] and panels[1][5].a)
 local tooltipClamped, editErrorVisible = false, false
 for i = 1, #panels do
   local p = panels[i]
@@ -267,6 +271,58 @@ Renderer.Create({ showGrid = false, showStars = false }):draw(minorGraph)
 check('minor asteroids do not receive default hub spokes', #lines == linesBeforeMinor,
   tostring(#lines - linesBeforeMinor) .. ' new lines')
 
+local noFallbackGraph = {
+  cam = { zoom = 1, pitch = 0, yaw = 0, fovDist = 900 },
+  context = { label = 'Live Graph' }, stack = {}, layoutMode = 'spatial',
+  hubVis = { id = '__hub', data = {}, _sx = 500, _sy = 400, _sr = 26,
+    x = 0, y = 0, z = 0, radius = 26, scale = 1 },
+  parentVis = nil, hoveredId = nil, selectedId = nil, editNode = nil,
+  explicitEdges = {}, allowHubSpokes = false,
+  activeNodes = {
+    { id = 'live', data = { label = 'Live' }, _sx = 700, _sy = 400, _sr = 12,
+      x = 200, y = 0, z = 0, radius = 12, scale = 1 },
+  },
+}
+function noFallbackGraph:getRectGlobal () return 0, 0, 1000, 800 end
+local linesBeforeFallback = #lines
+Renderer.Create({ showGrid = false, showStars = false }):draw(noFallbackGraph)
+check('live provider graphs do not invent fallback hub spokes',
+  #lines == linesBeforeFallback)
+
+local edgeGraph = {
+  cam = { zoom = 1, pitch = 0, yaw = 0, fovDist = 900 },
+  context = { label = 'Topology' }, stack = {}, layoutMode = 'spatial',
+  hubVis = nil, parentVis = nil, hoveredId = nil, selectedId = nil,
+  editNode = nil, allowHubSpokes = false,
+  explicitEdges = {
+    { a = 'a', b = 'b', kind = 'warp' },
+    { a = 'a', b = 'c', kind = 'lane' },
+    { a = 'b', b = 'c', kind = 'solid' },
+  },
+  activeNodes = {
+    { id = 'a', data = { label = 'A' }, _sx = 200, _sy = 300, _sr = 12,
+      x = 0, y = 0, z = 0, radius = 12, scale = 1 },
+    { id = 'b', data = { label = 'B' }, _sx = 500, _sy = 300, _sr = 12,
+      x = 0, y = 0, z = 0, radius = 12, scale = 1 },
+    { id = 'c', data = { label = 'C' }, _sx = 800, _sy = 300, _sr = 12,
+      x = 0, y = 0, z = 0, radius = 12, scale = 1 },
+  },
+}
+function edgeGraph:getRectGlobal () return 0, 0, 1000, 800 end
+local linesBeforeEdges, dashesBeforeEdges = #lines, #dashes
+Renderer.Create({ showGrid = false, showStars = false }):draw(edgeGraph)
+check('warp and lane relationships render as distinct dashed paths',
+  #dashes - dashesBeforeEdges == 2 and #lines - linesBeforeEdges == 1,
+  tostring(#dashes - dashesBeforeEdges) .. ' dashes, '
+    .. tostring(#lines - linesBeforeEdges) .. ' solids')
+local warpDash, laneDash
+for i = dashesBeforeEdges + 1, #dashes do
+  local color = dashes[i][5]
+  if color and color.b > color.r then warpDash = dashes[i] else laneDash = dashes[i] end
+end
+check('warp links stay cyan while intra-sector lanes are amber',
+  warpDash and laneDash and laneDash[5].r > laneDash[5].b)
+
 local batchFieldGraph = {
   cam = { zoom = 2, pitch = 0, yaw = 0, fovDist = 900 },
   context = { label = 'Asteroid Field' }, stack = {}, layoutMode = 'spatial',
@@ -288,8 +344,14 @@ check('2,000 field points render as batched widget geometry',
   #widgetRects - rectsBeforeField == 2000,
   tostring(#widgetRects - rectsBeforeField) .. ' widget rects')
 local fieldRadius = widgetRects[rectsBeforeField + 1] and widgetRects[rectsBeforeField + 1][11]
-check('asteroid field markers use the reduced 75-percent radius',
-  fieldRadius ~= nil and math.abs(fieldRadius - 0.9) < 1e-6,
+local fieldAlpha = widgetRects[rectsBeforeField + 1] and widgetRects[rectsBeforeField + 1][10]
+local fieldShader = widgetRects[rectsBeforeField + 1] and widgetRects[rectsBeforeField + 1][1]
+check('field dots use the dedicated batched circular point shader', fieldShader == 4,
+  tostring(fieldShader))
+check('dense field dots stay dim enough to remain blue', fieldAlpha ~= nil and fieldAlpha <= 0.31,
+  tostring(fieldAlpha))
+check('unselected asteroid markers are soft filled dots, not rings',
+  fieldRadius ~= nil and fieldRadius == 0,
   tostring(fieldRadius))
 check('field points never start the custom shader', shaderStarts == startsBeforeField)
 local fieldLabelLeak = false
@@ -332,5 +394,123 @@ Renderer.Create({ showGrid = false, showStars = false }):draw(clusterGraph)
 local clusterLabel = false
 for i = 1, #texts do if texts[i][2] == '12 objects' then clusterLabel = true end end
 check('far field clusters display aggregate counts', clusterLabel)
+
+local routeGraph = {
+  cam = { zoom = 1, pitch = 0, yaw = 0, fovDist = 900 },
+  context = { label = 'Route' }, stack = {}, layoutMode = 'spatial',
+  hubVis = nil, parentVis = nil, hoveredId = nil, selectedId = nil,
+  editNode = nil, explicitEdges = {}, activeNodes = {}, fieldState = nil,
+  route = { ax = 100, ay = 100, bx = 700, by = 500, eta = 12, label = 'active' },
+}
+function routeGraph:getRectGlobal () return 0, 0, 1000, 800 end
+local dashesBeforeRoute = #dashes
+Renderer.Create({ showGrid = false, showStars = false }):draw(routeGraph)
+check('active navigation draws a dashed Holo route', #dashes - dashesBeforeRoute == 1)
+local etaLabel = false
+for i = 1, #texts do if texts[i][2] == 'ETA 12 s' then etaLabel = true end end
+check('active navigation displays ETA', etaLabel)
+
+local numericLabelGraph = {
+  cam = { zoom = 1, pitch = 0, yaw = 0, fovDist = 900 },
+  context = { label = 'Numeric IDs' }, stack = {}, layoutMode = 'spatial',
+  hubVis = nil, parentVis = nil, hoveredId = nil, selectedId = nil,
+  editNode = nil, explicitEdges = {}, activeNodes = {
+    { id = 123, data = {}, _sx = 500, _sy = 400, _sr = 12,
+      x = 0, y = 0, z = 0, radius = 12, scale = 1 },
+  },
+}
+function numericLabelGraph:getRectGlobal () return 0, 0, 1000, 800 end
+Renderer.Create({ showGrid = false, showStars = false }):draw(numericLabelGraph)
+local numericLabel = false
+for i = 1, #texts do if texts[i][2] == '123' then numericLabel = true end end
+check('numeric live node ids are converted to text labels', numericLabel)
+
+local liveLabelGraph = {
+  mock = false,
+  cam = { zoom = 1, pitch = 0, yaw = 0, fovDist = 900 },
+  context = { label = 'Sector' }, stack = {}, layoutMode = 'radial',
+  hubVis = nil, parentVis = nil, hoveredId = nil, selectedId = nil,
+  editNode = nil, explicitEdges = {}, activeNodes = {
+    { id = 'player', data = { label = 'YOU', cat = 'ship' },
+      _sx = 400, _sy = 400, _sr = 16, x = 0, y = 0, z = 0, radius = 16, scale = 1 },
+    { id = 'npc', data = { label = 'Fighter 7', cat = 'station' }, isShip = true,
+      _sx = 500, _sy = 300, _sr = 12, x = 100, y = -100, z = 0, radius = 12, scale = 1 },
+    { id = 'station', data = { label = 'Relay', cat = 'station' },
+      _sx = 600, _sy = 400, _sr = 16, x = 200, y = 0, z = 0, radius = 16, scale = 1 },
+  },
+}
+function liveLabelGraph:getRectGlobal () return 0, 0, 1000, 800 end
+local labelStart = #texts + 1
+Renderer.Create({ showGrid = false, showStars = false }):draw(liveLabelGraph)
+local playerLabel, npcLabel, stationLabel = false, false, false
+for i = labelStart, #texts do
+  if texts[i][2] == 'YOU' then playerLabel = true end
+  if texts[i][2] == 'Fighter 7' then npcLabel = true end
+  if texts[i][2] == 'Relay' then stationLabel = true end
+end
+check('live overview labels player and places but declutters NPC ship names',
+  playerLabel and stationLabel and not npcLabel)
+liveLabelGraph.cam.zoom = 2
+labelStart = #texts + 1
+Renderer.Create({ showGrid = false, showStars = false }):draw(liveLabelGraph)
+npcLabel = false
+for i = labelStart, #texts do if texts[i][2] == 'Fighter 7' then npcLabel = true end end
+check('zoomed live maps restore NPC ship labels', npcLabel)
+local npcCenter
+for i = labelStart, #texts do
+  if texts[i][2] == 'Fighter 7' then npcCenter = texts[i][4] + (texts[i][6] or 0) * 0.5 end
+end
+check('ship labels stay centred under their ship rather than flung sideways',
+  npcCenter and math.abs(npcCenter - 500) < 1.5, tostring(npcCenter))
+
+local sectorLabelGraph = {
+  mock = false,
+  cam = { zoom = 1, pitch = 0, yaw = 0, fovDist = 900 },
+  context = { label = 'Universe' }, stack = {}, layoutMode = 'spatial',
+  hubVis = nil, parentVis = nil, hoveredId = nil, selectedId = nil,
+  editNode = nil, explicitEdges = {}, activeNodes = {
+    { id = 'home', data = { label = 'Home (you are here)', cat = 'sector', current = true },
+      _sx = 400, _sy = 400, _sr = 24, x = 0, y = 0, z = 0, radius = 24, scale = 1 },
+    { id = 'other', data = { label = 'Distant Sector', cat = 'sector', current = false },
+      _sx = 700, _sy = 300, _sr = 18, x = 200, y = -100, z = 0, radius = 18, scale = 1 },
+  },
+}
+function sectorLabelGraph:getRectGlobal () return 0, 0, 1000, 800 end
+labelStart = #texts + 1
+Renderer.Create({ showGrid = false, showStars = false }):draw(sectorLabelGraph)
+local homeLabel, distantLabel = false, false
+for i = labelStart, #texts do
+  if texts[i][2] == 'Home (you are here)' then homeLabel = true end
+  if texts[i][2] == 'Distant Sector' then distantLabel = true end
+end
+check('galaxy overview labels the current sector without a name cloud',
+  homeLabel and not distantLabel)
+sectorLabelGraph.cam.zoom = 2
+labelStart = #texts + 1
+Renderer.Create({ showGrid = false, showStars = false }):draw(sectorLabelGraph)
+distantLabel = false
+for i = labelStart, #texts do if texts[i][2] == 'Distant Sector' then distantLabel = true end end
+check('zooming the galaxy restores connected-sector labels', distantLabel)
+
+local breadcrumbGraph = {
+  mock = false,
+  cam = { zoom = 1, pitch = 0, yaw = 0, fovDist = 900 },
+  context = { name = 'Sector' }, stack = { { context = { name = 'Universe' } } },
+  layoutMode = 'spatial', hubVis = nil, parentVis = nil,
+  hoveredId = nil, selectedId = nil, editNode = nil,
+  explicitEdges = {}, activeNodes = {},
+}
+function breadcrumbGraph:getRectGlobal () return 0, 0, 1000, 800 end
+labelStart = #texts + 1
+local breadcrumbOk = pcall(function ()
+  Renderer.Create({ showGrid = false, showStars = false }):draw(breadcrumbGraph)
+end)
+local breadcrumb = false
+if breadcrumbOk then
+  for i = labelStart, #texts do
+    if texts[i][2] == 'Universe  >  Sector' then breadcrumb = true end
+  end
+end
+check('live NodeGraph drill contexts render a name-safe breadcrumb', breadcrumbOk and breadcrumb)
 
 finish()

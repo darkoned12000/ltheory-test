@@ -16,9 +16,9 @@ Canvas.name     = 'Canvas'
 -- system cursor, for apps that want to own their menu feel. It is the old
 -- game's `Icon Pointer`: two fading strokes out of a tip, 0 -> (1,2) and
 -- 0 -> (2,1) in triangle-normalized space. The system cursor stays hidden
--- the whole session (the app hides it once at boot); this one draws only
--- when there is something to POINT AT -- a modal screen, or a hovered
--- widget -- so a happily flying ship still has no cursor at all.
+-- the whole session (the app hides it once at boot). `showCursor` is the
+-- single visibility policy: fullscreen maps and other custom UI may want a
+-- pointer even when no child widget owns focus, while flight leaves it off.
 
 -- The pointer tip's leg length and its fade resolution.
 local cursorLeg = 22
@@ -26,8 +26,7 @@ local cursorSegs = 6
 local cursorColor = Color(0.55, 0.82, 1.0, 1)
 
 function Canvas:drawCursor (s)
-  if not self.showCursor                then return end
-  if not (s.modalFocus or s.focus or s.active) then return end
+  if not self.showCursor then return end
   local mx, my = s.mousePosX, s.mousePosY
 
   -- Two legs out of the tip, each in fading segments: bright at the tip,

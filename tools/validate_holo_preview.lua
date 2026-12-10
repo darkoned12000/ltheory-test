@@ -52,5 +52,27 @@ check('real entity mesh builds a normalized projected wireframe',
 check('mesh preview draws into the supplied preview rect',
   Preview.Draw(10, 20, 200, 120, { kind = 'mesh', entity = entity }) == true
     and #drawn > 0)
+check('successful mesh preview is cached per entity',
+  Preview.BuildLines(entity) == lines)
+
+-- A mesh that is not ready on the frame the card opens must be retried, not
+-- remembered as permanently un-previewable.
+local flaky = { mesh = { getVertexCount = function () return 0 end } }
+check('transient mesh failure returns no preview', Preview.BuildLines(flaky) == nil)
+flaky.mesh = mesh
+check('mesh preview retries once the mesh becomes available',
+  Preview.BuildLines(flaky) ~= nil)
+
+local plainLines, colorSets = 0, 0
+_G.Draw = {
+  Color = function () colorSets = colorSets + 1 end,
+  Line = function () plainLines = plainLines + 1 end,
+}
+local entity2 = { mesh = mesh }
+check('mesh preview uses the plain vector lines Target Info uses when available',
+  Preview.Draw(10, 20, 200, 120, { kind = 'mesh', entity = entity2 }) == true
+    and plainLines > 0 and colorSets == 2,
+  tostring(plainLines) .. ' lines / ' .. tostring(colorSets) .. ' color sets')
+_G.Draw = nil
 
 finish()

@@ -32,6 +32,11 @@ stub('UI.Window', Window)
 local ContainerStub = {
   setStretch = function () end,
   setPadUniform = function () end,
+  add = function (self, child)
+    self.children = self.children or {}
+    self.children[#self.children + 1] = child
+    child.parent = self
+  end,
 }
 ContainerStub.__index = ContainerStub
 stub('UI.Container', ContainerStub)
@@ -43,6 +48,22 @@ stub('UI.DrawEx', {
 stub('UI.NodeGraphInspector', {
   Create = function ()
     return { show = function () end, hide = function () end, draw = function () end }
+  end,
+})
+stub('UI.HoloView', {
+  Create = function (owner)
+    return { update = function () end, draw = function () end,
+      nodeAt = function () end,
+      getSelectedNode = function () return owner.nodes[owner.focus] end }
+  end,
+})
+stub('UI.HoloInfoPanel', {
+  Create = function (opts)
+    local panel = { player = opts and opts.player }
+    function panel:setSubject (node) self.subject = node end
+    function panel:hide () self.subject = nil end
+    function panel:containsPoint () return false end
+    return panel
   end,
 })
 
@@ -264,7 +285,10 @@ do
   local fake = {}
   function fake.children (c)
     return {
-      { entity = { id = 1 }, major = true,  cat = 'station', x = 5, y = 6, r = 10 },
+      { entity = { id = 1 }, major = true,  cat = 'station', x = 5, y = 6, r = 10,
+        contextId = 'station:1', layoutX = 11, layoutY = 12, layoutZ = 13,
+        preview = { layout = 'radial', points = { { id = 'child' } } },
+        info = { title = 'Station' }, actions = { { id = 'drill', label = 'Open' } } },
       { entity = { id = 2 }, major = false, cat = 'ship',    x = 7, y = 8, r = 1 },
     }
   end
@@ -281,10 +305,126 @@ do
   ok(g.nodes[1].x == 5 and g.nodes[1].y == 6, 'custom provider: world coords taken from unit')
   ok(g.nodes[1].drillable == false and g.nodes[2].drillable == false,
      'custom provider: drillable stamped from the provider (UI tell input)')
+  ok(g.nodes[1].contextId == 'station:1' and g.nodes[1].layoutX == 11
+    and g.nodes[1].layoutY == 12 and g.nodes[1].layoutZ == 13
+    and g.nodes[1].preview.points[1].id == 'child'
+    and g.nodes[1].info.title == 'Station' and g.nodes[1].actions[1].id == 'drill',
+    'custom provider: virtual context/layout/preview/info/action metadata survives first seed')
 
   -- and its drill policy is respected
   local okDrill = g:drillInto({ id = 3 }, false)
   ok(okDrill == false, 'custom provider: non-drillable target refused')
+end
+
+-- 4b. Galaxy current-sector identity ------------------------------------------
+do
+  local P = GraphProvider.system()
+  local sectors = {
+    { index = 1, name = 'Other', center = { x = 0, z = 0 } },
+    { index = 2, name = 'Home', center = { x = 100, z = 0 } },
+  }
+  local units = P.galaxyChildren(sectors, 2)
+  ok(units[1].current == false and units[2].current == true,
+    'galaxy provider marks exactly the player current sector')
+
+  local root = { hasChildren = function () return true end }
+  local other = { id = 'sector:1', major = true, cat = 'sector',
+    x = 0, y = 0, r = 60000, label = 'Other', current = false }
+  local home = { id = 'sector:2', major = true, cat = 'sector',
+    x = 100, y = 0, r = 60000, label = 'Home', current = true }
+  local fake = {
+    galaxyChildren = function () return { other, home } end,
+    galaxyLinks = function () return {} end,
+    drillable = function () return false end,
+  }
+  local g = NodeGraph.Create(root, { provider = fake, visualMode = 'holo' })
+  g.galaxyLevel, g._fitted = true, true
+  g:seedFromSystem()
+  local regularColor = g.nodes['sector:1'].color
+  ok(g.nodes['sector:2'].color ~= regularColor,
+    'current sector receives a distinct galaxy node color')
+
+  home.current, other.current = false, true
+  g:seedFromSystem()
+  ok(g.nodes['sector:1'].color ~= regularColor
+    and g.nodes['sector:2'].color == regularColor,
+    'current-sector color follows the live sector index on reseed')
+end
+
+-- 4c. Provider-owned seeded sector previews ----------------------------------
+do
+  local previousSector = _G.Sector
+  _G.Sector = { Region = { place = function (seed, origin, radius)
+    if seed == 11 then
+      return { { index = 1, seed = seed, name = 'Only Belt', kind = 'belt',
+        center = { x = origin.x + radius * 0.5, y = origin.y, z = origin.z },
+        reach = radius * 0.25, archetype = 'asteroid' } }, 'Single Sector'
+    end
+    local regions = {}
+    for i = 1, 6 do
+      local a = i * math.pi / 3
+      regions[i] = { index = i, seed = seed, name = 'Region ' .. i,
+        kind = i % 2 == 0 and 'yard' or 'veil',
+        center = { x = origin.x + math.cos(a) * radius * 0.6,
+          y = origin.y + (i % 2) * radius * 0.05,
+          z = origin.z + math.sin(a) * radius * 0.6 },
+        reach = radius * 0.2, archetype = 'mixed' }
+    end
+    return regions, 'Six Sector'
+  end } }
+  local sectors = {
+    { index = 0, seed = 11, name = 'Single', center = { x = 0, y = 0, z = 0 },
+      radius = 100, neighbours = { 1 }, gateSlot = { [1] = 0 } },
+    { index = 1, seed = 22, name = 'Sixfold', center = { x = 200, y = 0, z = 0 },
+      radius = 100, neighbours = { 0 }, gateSlot = { [0] = 0 } },
+  }
+  local P = GraphProvider.system({ getSectors = function () return sectors end })
+  P:setSectorIndex(0)
+  local units = P.galaxyChildren(sectors, 0)
+  ok(units[1].contextId == 'sector:0' and units[1].drillable == true
+    and units[1].actions and units[1].actions[1].id == 'drill',
+    'galaxy sector records expose virtual drill context and Open Sector action')
+  ok(units[1].layoutX == 0 and units[1].layoutY == 0
+    and units[2].layoutX == 200 and units[2].layoutY == 0,
+    'galaxy layout coordinates preserve seeded positions relative to current sector')
+  ok(units[1].preview and units[1].preview.layout == 'spatial'
+    and #units[1].preview.points == 1 and #units[2].preview.points == 6,
+    'sector previews retain their real one-region and six-region patterns')
+  local links = P.galaxyLinks(sectors)
+  ok(#links == 1 and links[1].kind == 'warp',
+    'galaxy links contain each real jumpgate pair once')
+
+  local live = { live = true }
+  local resolveOk, current, remote = pcall(function ()
+    return P.resolveContext('sector:0', sectors, live, 0),
+      P.resolveContext('sector:1', sectors, live, 0)
+  end)
+  ok(resolveOk and current == live and remote and remote.isSectorContext
+    and remote.sector == sectors[2] and remote.label == 'Sixfold',
+    'context resolution uses the live system here and a read-only seeded record elsewhere')
+  local remoteOk, remoteChildren = pcall(function () return P.children(remote, false) end)
+  local remoteRegions = 0
+  if remoteOk then
+    for _, u in ipairs(remoteChildren) do
+      if u.id:find(':region:', 1, true) then remoteRegions = remoteRegions + 1 end
+    end
+  end
+  ok(remoteOk and remoteRegions == 6,
+    'remote sector drill yields six seeded region nodes without loading a world',
+    remoteOk and (#remoteChildren .. ' children, ' .. remoteRegions .. ' regions') or tostring(remoteChildren))
+  local singleOkResolve, single = pcall(function () return P.resolveContext('sector:0', sectors, nil, nil) end)
+  local singleOk, singleChildren = false, nil
+  if singleOkResolve then singleOk, singleChildren = pcall(function () return P.children(single, false) end) end
+  local singleRegions = 0
+  if singleOk then
+    for _, u in ipairs(singleChildren) do
+      if u.id:find(':region:', 1, true) then singleRegions = singleRegions + 1 end
+    end
+  end
+  ok(singleOk and singleRegions == 1,
+    'another seeded sector retains its distinct single-region pattern',
+    singleOk and (#singleChildren .. ' children, ' .. singleRegions .. ' regions') or tostring(singleChildren))
+  _G.Sector = previousSector
 end
 
 -- 5. Regression: declutter runs on EVERY level, not just the first ---------
@@ -669,6 +809,225 @@ do
     if sx ~= sx or sy ~= sy or math.abs(sx) > 1e9 or math.abs(sy) > 1e9 then finite = false end
   end
   ok(finite, 'zoom: node projections stay finite through a zoom cycle')
+end
+
+-- 15. Optional live Holo visual mode -----------------------------------------
+do
+  local root = { hasChildren = function () return true end }
+  local fake = { children = function () return {} end, links = function () return {} end,
+    drillable = function () return false end }
+  local classic = NodeGraph.Create(root, { provider = fake })
+  ok(classic.visualMode == 'classic' and classic.holoView == nil,
+    'Holo mode: classic remains the default with no Holo child state')
+
+  local player = { name = 'Player' }
+  local commands = { execute = function () return true end }
+  local holo = NodeGraph.Create(root, { provider = fake, visualMode = 'holo',
+    player = player, commands = commands })
+  ok(holo.visualMode == 'holo' and holo.holoView ~= nil and holo.holoInfoPanel ~= nil,
+    'Holo mode: live graph constructs the view adapter and info panel')
+  ok(holo.holoInfoPanel.player == player and holo.commands == commands,
+    'Holo mode: real player and command service are passed through')
+
+  local selected = { id = 7, label = 'Rig', entity = { id = 7 } }
+  holo.nodes = { [7] = selected }
+  holo.focus = 7
+  holo:refreshHoloInfo()
+  ok(holo.holoInfoPanel.subject == selected,
+    'Holo mode: live selection opens the shared info panel')
+
+  local classicDraws, holoDraws = 0, 0
+  holo.drawClassic = function () classicDraws = classicDraws + 1 end
+  holo.holoView.draw = function () holoDraws = holoDraws + 1 end
+  holo:onDraw(nil, nil)
+  ok(holoDraws == 1 and classicDraws == 0,
+    'Holo mode: onDraw routes exclusively through the Holo view')
+
+  local holoHit = { id = 'holo-hit' }
+  holo.holoView.nodeAt = function () return holoHit end
+  holo.nodes = { [1] = { id = 1, major = true, cat = 'station', x = 0, y = 0, r = 10 } }
+  holo.x, holo.y = 0, 0
+  holo.getRectGlobal = function () return 0, 0, 1000, 1000 end
+  _G.__input.mouse = { x = 500, y = 500 }
+  ok(holo:nodeAt(500, 500) == holoHit,
+    'Holo mode: node hit-testing delegates to the visual layout adapter')
+
+  holo.galaxyLevel, holo.stack = false, {}
+  holo:onEnable()
+  ok(holo.galaxyLevel == false,
+    'Holo mode: opening the map stays in the current sector')
+  holo.galaxyLevel, holo._fitted = true, true
+  holo._restore = { zoom = 9, pos = { x = 12, y = 34 } }
+  holo._restoreFocus = 7
+  holo:onEnable()
+  ok(holo.galaxyLevel == false and holo._fitted == false,
+    'Holo mode: reopening F10 leaves the galaxy and refits the current sector')
+  ok(holo._restore == nil and holo._restoreFocus == nil and holo.targetZoom == nil,
+    'Holo mode: reopening clears stale drill camera and selection restore')
+  ok(holo:drillOut() == true and holo.galaxyLevel == true,
+    'Holo mode: backing out of the sector enters the galaxy')
+  classic.galaxyLevel, classic.stack = false, {}
+  ok(classic:drillOut() == false and classic.galaxyLevel == false,
+    'classic mode: empty-sector back behavior is unchanged')
+  classic.provider.resolveContext = function () return { isSectorContext = true } end
+  classic.provider.drillable = function () return true end
+  ok(classic:tryDrill({ id = 'sector:1', cat = 'sector', contextId = 'sector:1',
+    drillable = true }) == false,
+    'classic mode: entity-less sector drill behavior remains unchanged')
+end
+
+-- 16. Holo constellation camera and selection -------------------------------
+do
+  local shipEntity = { id = 1001 }
+  local stationEntity = { id = 1002 }
+  local root = { hasChildren = function () return true end }
+  local fake = {
+    children = function ()
+      return {
+        { entity = shipEntity, major = false, cat = 'ship', x = 0, y = 0, r = 10 },
+        { entity = stationEntity, major = true, cat = 'station', x = 1000000, y = -1000000, r = 20 },
+      }
+    end,
+    links = function () return {} end,
+    drillable = function () return false end,
+  }
+  local g = NodeGraph.Create(root, { provider = fake, visualMode = 'holo',
+    focusEntity = shipEntity })
+  g.x, g.y = 0, 0
+  g.getRectGlobal = function () return 0, 0, 1000, 800 end
+  g:seedFromSystem()
+  ok(g.pos.x == 0 and g.pos.y == 0 and g.zoom == 1 and g._zFit == 1,
+    'Holo seed uses constellation camera units instead of world-space fit',
+    string.format('%.3f,%.3f zoom %.6f', g.pos.x, g.pos.y, g.zoom))
+  ok(g.nodes[stationEntity.id].x == 1000000
+    and g.nodes[stationEntity.id].y == -1000000,
+    'Holo layout leaves live world coordinates untouched')
+
+  local zoomCalls, zoomFactor = 0, nil
+  g.holoView.zoomAt = function (_, graph, mx, my, factor)
+    zoomCalls, zoomFactor = zoomCalls + 1, factor
+    graph.zoom = 2
+    return true
+  end
+  g:applyScroll(2, 500, 400)
+  ok(zoomCalls == 1 and math.abs(zoomFactor - math.exp(0.2)) < 1e-9,
+    'Holo wheel input delegates to exact cursor-anchored camera zoom')
+
+  local station = g.nodes[stationEntity.id]
+  g.holoView.nodeAt = function () return station end
+  g.holoView.getLayoutPosition = function () return { x = 0, y = -170, z = 0 } end
+  g.pos.x, g.pos.y, g.zoom = 0, 0, 1
+  _G.__input.mouse = { x = 500, y = 500 }
+  _G.__input.down = true
+  g:onInput({ dt = 0.016 })
+  ok(g.focus == station.id and g.pos.x == 0 and g.pos.y == -170
+    and g.follow == nil and g.targetZoom == nil,
+    'Holo click selects and centres without classic world zoom/follow')
+
+  _G.__input.mouse = { x = 560, y = 500 }
+  g:onInput({ dt = 0.016 })
+  _G.__input.down = false
+  g:onInput({ dt = 0.016 })
+  ok(station.x == 1000000 and station.y == -1000000 and not station.manual,
+    'Holo selection drag does not relocate live world entities')
+
+  local panGraph = NodeGraph.Create(root, { provider = fake, visualMode = 'holo' })
+  panGraph.x, panGraph.y = 0, 0
+  panGraph.getRectGlobal = function () return 0, 0, 1000, 800 end
+  local panCalls = 0
+  panGraph.holoView.pan = function () panCalls = panCalls + 1; return true end
+  _G.__input.mouse = { x = 500, y = 400 }
+  _G.__input.down = true
+  panGraph:onInput({ dt = 0.016 })
+  _G.__input.mouse = { x = 560, y = 430 }
+  panGraph:onInput({ dt = 0.016 })
+  _G.__input.down = false
+  panGraph:onInput({ dt = 0.016 })
+  ok(panCalls == 1, 'Holo empty-space drag delegates to the demo tilt-aware camera pan')
+
+  local parentGraph = NodeGraph.Create(root, { provider = fake, visualMode = 'holo' })
+  parentGraph.x, parentGraph.y = 0, 0
+  parentGraph.getRectGlobal = function () return 0, 0, 1000, 800 end
+  parentGraph.context = stationEntity
+  parentGraph.stack = { { context = root, camera = { zoom = 1, pos = { x = 0, y = 0 } } } }
+  parentGraph.holoView.nodeAt = function () return { id = '__parent', isParent = true } end
+  _G.__input.mouse = { x = 500, y = 500 }
+  _G.__input.down = true
+  local parentOk = pcall(function () parentGraph:onInput({ dt = 0.016 }) end)
+  _G.__input.down = false
+  ok(parentOk and #parentGraph.stack == 0 and parentGraph.context == root,
+    'Holo parent breadcrumb click drills back safely')
+
+  local playerGraph = NodeGraph.Create(root, { provider = fake, visualMode = 'holo',
+    focusEntity = shipEntity })
+  playerGraph.nodes = { [shipEntity.id] = { id = shipEntity.id, entity = shipEntity,
+    major = false, cat = 'ship', x = 999, y = 888, r = 10 } }
+  playerGraph.pos = Vec2f(999, 888)
+  playerGraph:centerOnPlayer()
+  ok(playerGraph.focus == shipEntity.id and playerGraph.pos.x == 0
+    and playerGraph.pos.y == 0 and playerGraph.follow == nil,
+    'Holo Home centres on the constellation player anchor')
+end
+
+-- 17. Provider-owned virtual sector contexts ---------------------------------
+do
+  local universe = { label = 'Universe', hasChildren = function () return true end }
+  local sector = { id = 'sector:5', label = 'Seeded Sector', layout = 'cardinal',
+    isSectorContext = true, hasChildren = function () return true end }
+  local fake = {
+    children = function () return {} end,
+    links = function () return {} end,
+    drillable = function (ctx) return ctx == sector end,
+    resolveContext = function (id) return id == 'sector:5' and sector or nil end,
+  }
+  local g = NodeGraph.Create(universe, { provider = fake, visualMode = 'holo' })
+  g.galaxyLevel, g._fitted = true, true
+  local node = { id = 'sector:5', cat = 'sector', contextId = 'sector:5', drillable = true }
+  local pushed = g:tryDrill(node)
+  ok(pushed ~= nil and g.context == sector and g.galaxyLevel == false
+    and #g.stack == 1 and g.stack[1].context == universe,
+    'sector node drills into its provider-owned virtual context')
+  ok(g.stack[1].contextLabel == 'Universe',
+    'sector drill stack retains a display label for the galaxy breadcrumb')
+  ok(g:drillOut() == true and g.context == universe and g.galaxyLevel == true,
+    'Back restores the galaxy level and universe context')
+
+  local clickGraph = NodeGraph.Create(universe, { provider = fake, visualMode = 'holo' })
+  clickGraph.galaxyLevel = true
+  clickGraph.nodes = { ['sector:5'] = node }
+  clickGraph.x, clickGraph.y = 0, 0
+  clickGraph.getRectGlobal = function () return 0, 0, 1000, 800 end
+  clickGraph.holoView.nodeAt = function () return node end
+  clickGraph.holoView.getLayoutPosition = function () return { x = 0, y = 0, z = 0 } end
+  _G.__input.mouse = { x = 500, y = 400 }
+  _G.__input.down = true
+  clickGraph:onInput({ dt = 0.016 })
+  _G.__input.down = false
+  clickGraph:onInput({ dt = 0.016 })
+  _G.__input.down = true
+  clickGraph:onInput({ dt = 0.016 })
+  _G.__input.down = false
+  ok(clickGraph.context == sector and clickGraph.galaxyLevel == false and #clickGraph.stack == 1,
+    'real Holo double-click input drills into a galaxy sector')
+
+  local live = { live = true }
+  local currentGraph = NodeGraph.Create(live, { provider = {
+    children = function () return {} end, links = function () return {} end,
+    drillable = function () return true end,
+    resolveContext = function () return live end,
+  }, visualMode = 'holo' })
+  currentGraph.galaxyLevel = true
+  local currentPushed = currentGraph:tryDrill({ id = 'sector:0', cat = 'sector',
+    contextId = 'sector:0', drillable = true })
+  ok(currentPushed and currentGraph.context == live and currentGraph.galaxyLevel == false,
+    'current sector can be opened from the galaxy even though its live context is already loaded')
+
+  currentGraph.stack = { { context = live, camera = { zoom = 1, pos = { x = 0, y = 0 } },
+    galaxyLevel = true } }
+  local levelOk = pcall(function () currentGraph:setGalaxyLevel(true) end)
+  ok(levelOk and currentGraph.galaxyLevel == true and #currentGraph.stack == 0
+    and currentGraph.context == live and currentGraph._fitted == false,
+    'V level changes clear stale remote-sector context and drill state')
 end
 
 print(string.format('\n[NodeGraph] %d checks, %d failure(s)', checks, failures))

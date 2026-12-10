@@ -180,6 +180,7 @@ def run_npc_tests():
                 os.path.join('tools', 'validate_holo_field.lua'),
                 os.path.join('tools', 'validate_holo_provider.lua'),
                 os.path.join('tools', 'validate_holo_preview.lua'),
+                os.path.join('tools', 'validate_holo_view.lua'),
                 os.path.join('tools', 'validate_holo_commands.lua'),
                 os.path.join('tools', 'validate_holo_info.lua'),
                 os.path.join('tools', 'validate_holo_demo.lua'),
@@ -269,6 +270,18 @@ def run_nodegraph_tests():
         luajit = 'luajit'
     return subprocess.run([luajit, exe]).returncode
 
+
+def run_canvas_cursor_tests():
+    print('[configure.py] Validating Canvas cursor visibility policy')
+    exe = os.path.join('tools', 'validate_canvas_cursor.lua')
+    if not os.path.exists(exe):
+        print('[configure.py] No tools/validate_canvas_cursor.lua found - skipping')
+        return 0
+    luajit = os.path.join('libphx', 'ext', 'bin', 'linux64', 'luajit')
+    if not os.path.exists(luajit):
+        luajit = 'luajit'
+    return subprocess.run([luajit, exe]).returncode
+
 def run_hud_tests():
     print('[configure.py] Validating HUD reticle/turret parity (mouse vs gamepad)')
     exe = os.path.join('tools','validate_hud_reticle.lua')
@@ -344,6 +357,41 @@ def run_holo_integration_test():
     return 0
 
 
+def run_holo_live_integration_test():
+    exe = 'bin/lt64.exe' if os.name == 'nt' else 'bin/lt64r'
+    if not os.path.exists(exe):
+        print('[configure.py] No game binary found - skipping live Holo integration test')
+        return 0
+    print('[configure.py] Running live Holo NodeGraph integration test')
+    env = dict(os.environ)
+    env['PHX_MUTE'] = '1'
+    env['PHX_WINDOWED'] = '1'
+    env['PHX_FIXED_SIZE'] = '1280,800'
+    env['PHX_FIXED_DT'] = '0.016'
+    env['PHX_HOLO_LIVE_TEST'] = '1'
+    out = ''
+    returncode = None
+    try:
+        p = subprocess.run([exe, 'LTheory'], env=env, timeout=60,
+                          capture_output=True, text=True)
+        returncode = p.returncode
+        out = (p.stdout or '') + (getattr(p, 'stderr', '') or '')
+    except subprocess.TimeoutExpired as e:
+        for raw in (e.stdout, e.stderr):
+            if raw is not None:
+                out += raw.decode('utf-8', 'replace') if isinstance(raw, bytes) else str(raw)
+    if returncode != 0 or '[HOLOLIVE] FAIL:' in out \
+            or '[HOLOLIVE] ALL CHECKS PASSED' not in out:
+        print('[configure.py] Live Holo integration test FAILED')
+        print(out[-1200:])
+        return 1
+    for line in out.splitlines():
+        if '[HOLOLIVE]' in line:
+            print(line)
+    print('[configure.py] Live Holo integration test PASSED')
+    return 0
+
+
 def run_holo_runner_tests():
     print('[configure.py] Validating Holo integration runner status contracts')
     exe = os.path.join('tools', 'validate_holo_runner.py')
@@ -386,10 +434,12 @@ def run_tests():
     result |= run_sdl_tests()
     result |= run_hud_tests()
     result |= run_nodegraph_tests()
+    result |= run_canvas_cursor_tests()
     # Integration tests (require the game binary; run headlessly).
     result |= run_holo_runner_tests()
     result |= run_ui_integration_test()
     result |= run_holo_integration_test()
+    result |= run_holo_live_integration_test()
     return result
 
 def validate_shaders():

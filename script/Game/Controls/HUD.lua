@@ -668,8 +668,10 @@ function HUD:controlThrust (e)
   -- tree -- so without this the ship would fly on under the menu.
   --
   -- This is the one place that check lives, so every screen gets it.
-  local blocked = self.ltheory and self.ltheory.anyScreenOpen
-                 and self.ltheory:anyScreenOpen()
+  local mapOpen = self.ltheory and self.ltheory.nodeGraph
+                  and self.ltheory.nodeGraph:isEnabled()
+  local blocked = mapOpen or (self.ltheory and self.ltheory.anyScreenOpen
+                 and self.ltheory:anyScreenOpen())
   if blocked then
     c:setThrust(0, 0, 0, 0, 0, 0, 0)
     self.aimX = 0
@@ -700,9 +702,11 @@ function HUD:controlTurrets (e)
     targetVel = target:getVelocity()
   end
 
-  -- The turrets are the ship's too: a screen takes them with it.
-  local screenUp = self.ltheory and self.ltheory.anyScreenOpen
-                    and self.ltheory:anyScreenOpen()
+  -- The turrets are the ship's too: a screen (or the map) takes them with it.
+  local screenUp = (self.ltheory and self.ltheory.nodeGraph
+                    and self.ltheory.nodeGraph:isEnabled())
+                    or (self.ltheory and self.ltheory.anyScreenOpen
+                    and self.ltheory:anyScreenOpen())
   local firing   = (not screenUp) and ShipBindings.Fire:get() > 0 and 1 or 0
   local camera   = self.gameView.camera
   -- Reticle/turret parity: mouse aims via cursor (turrets along mouseToRay),
@@ -779,7 +783,8 @@ end
 function HUD:onInput (state)
   -- A modal page owns gameplay input. In particular, never start DockAt or
   -- another action while the menu/popup has paused the world underneath it.
-  if self.ltheory and self.ltheory.anyScreenOpen and self.ltheory:anyScreenOpen() then return end
+  if self.ltheory and ((self.ltheory.nodeGraph and self.ltheory.nodeGraph:isEnabled())
+    or (self.ltheory.anyScreenOpen and self.ltheory:anyScreenOpen())) then return end
   local mp = Input.GetMousePosition()
   local bounds = self.radarBounds
   if bounds and Radar.Contains(bounds.x, bounds.y, bounds.radius + 36, mp.x, mp.y) then
@@ -941,14 +946,10 @@ function HUD:onUpdate (state)
     if graph then
       if not graph:isEnabled() then
         graph:toggleEnabled()
-        graph.galaxyLevel = true
+        graph:setGalaxyLevel(true)
       else
-        graph.galaxyLevel = not graph.galaxyLevel
+        graph:setGalaxyLevel(not graph.galaxyLevel)
       end
-      -- The level changed, so the nodes have to be re-seeded from scratch.
-      graph.nodes, graph.edges = {}, {}
-      graph.focus, graph.follow = nil, nil
-      graph._fitted = false
     end
   end
 

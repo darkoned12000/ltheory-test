@@ -11,6 +11,8 @@ local Inspector = require('UI.NodeGraphInspector')
 local Util = require('UI.NodeGraphUtil')
 local GraphProvider = require('UI.GraphProvider')
 local SectorGraph = require('Game.SectorGraph')
+local HoloView = require('UI.HoloView')
+local HoloInfoPanel = require('UI.HoloInfoPanel')
 
 -- Stateless classifier provider for the module-level LOD contract.
 -- Each NodeGraph instance gets its OWN provider (with its own scratch) so
@@ -55,8 +57,10 @@ local cReticle   = { r = 1.00, g = 1.00, b = 1.00, a = 0.90 }
 --                one.
 local cGate      = { r = 0.98, g = 0.76, b = 0.30, a = 0.95 }
 local cJumpgate  = { r = 0.45, g = 0.80, b = 1.00, a = 0.95 }
--- A SECTOR, on the galaxy level of the map.
+-- A SECTOR, on the galaxy level of the map. The player's current sector is
+-- warm gold so it reads immediately among the blue connected sectors.
 local cGalaxy    = { r = 0.55, g = 0.75, b = 1.00, a = 0.90 }
+local cCurrentSector = { r = 1.00, g = 0.72, b = 0.25, a = 1.00 }
 -- A JUMPGATE link, and the far end of a gate (a ghost node standing for the
 -- other sector's side of the pair).
 local cWarp      = { r = 0.45, g = 0.80, b = 1.00, a = 0.55 }
@@ -89,6 +93,16 @@ local function clampZoom (z)
   if z ~= z or z < kZoomMin then return kZoomMin end -- NaN guard
   if z > kZoomMax then return kZoomMax end
   return z
+end
+
+local function nodeColor (entity, unit, focusEntity)
+  if focusEntity ~= nil and entity == focusEntity then return cPlayer end
+  if unit.current then return cCurrentSector end
+  if unit.cat == 'jumpgate' then return cJumpgate end
+  if unit.cat == 'gatefar' then return cWarpFar end
+  if unit.cat == 'gate' then return cGate end
+  if unit.cat == 'sector' then return cGalaxy end
+  return unit.major and cNode or cMinor
 end
 
 function NodeGraph:seedFromSystem ()
@@ -155,12 +169,8 @@ function NodeGraph:seedFromSystem ()
           x = u.x, y = u.y, tx = u.x, ty = u.y,
           r = u.r or 1,
           major = u.major,
-          color = (e == self.focusEntity) and cPlayer
-               or (u.cat == 'jumpgate' and cJumpgate)
-               or (u.cat == 'gatefar' and cWarpFar)
-               or (u.cat == 'gate' and cGate)
-               or (u.cat == 'sector' and cGalaxy)
-               or (u.major and cNode or cMinor),
+          current = u.current or false,
+          color = nodeColor(e, u, self.focusEntity),
           label = nil,
         }
         if u.major then n.label = u.label or (e and Util.resolveLabel(e)) end
@@ -173,6 +183,8 @@ function NodeGraph:seedFromSystem ()
         -- live tracking until Phase 3 pinning formalizes this).
         if not n.manual then n.tx, n.ty = u.x, u.y end
         n.major = u.major or (e == self.focusEntity)
+        n.current = u.current or false
+        n.color = nodeColor(e, u, self.focusEntity)
         -- Promoted late: a node must never be a ring without a label.
         if n.major and not n.label then
           n.label = u.label or (e and Util.resolveLabel(e))
@@ -180,7 +192,18 @@ function NodeGraph:seedFromSystem ()
       end
       -- P1.1: stamp drillability ONCE per node (it is stable; recomputing per
       -- frame would pcall over children for every entity). Drives the UI tell.
-      if n.drillable == nil then n.drillable = self.provider.drillable(e) end
+      if n.drillable == nil then
+        if u.drillable ~= nil then n.drillable = u.drillable
+        else n.drillable = self.provider.drillable(e) end
+      end
+      if u.contextId then n.contextId = u.contextId end
+      if u.layout then n.layout = u.layout end
+      if u.layoutX then n.layoutX = u.layoutX end
+      if u.layoutY then n.layoutY = u.layoutY end
+      if u.layoutZ then n.layoutZ = u.layoutZ end
+      if u.preview then n.preview = u.preview end
+      if u.info then n.info = u.info end
+      if u.actions then n.actions = u.actions end
       if u.context then n.isContext = true end
       end
     end
@@ -197,6 +220,38 @@ function NodeGraph:seedFromSystem ()
   if not self._fitted and next(self.nodes) ~= nil then
     local _, _, sx, sy = self:getRectGlobal()
     if sx > 0 and sy > 0 then
+      -- Holo layout has its own deterministic constellation coordinates. Its
+      -- camera starts at the real anchor (player/current sector/context), not
+      -- at a world-space bounding-box fit that would crush the constellation.
+      if self.visualMode == 'holo' then
+        local restoring = self._restore
+        if restoring then
+          self.zoom = clampZoom(restoring.zoom)
+          self.pos = Vec2f(restoring.pos.x, restoring.pos.y)
+        else
+          self.pos = Vec2f(0, 0)
+          self.zoom = 1
+        end
+        self._zFit = (restoring and restoring.frame and restoring.frame.zFit) or 1
+        self.targetZoom = nil
+        self._restore = nil
+        if not self.focus and self.focusEntity ~= nil then
+          for _, n in pairs(self.nodes) do
+            if n.entity == self.focusEntity then self.focus = n.id; break end
+          end
+        end
+        self:seedEdges()
+        self._fitted = true
+        if self._restoreFocus then
+          local n = self.nodes[self._restoreFocus]
+          self._restoreFocus = nil
+          if n then
+            self.focus = n.id
+            self:showSelectionInfo(n)
+          end
+        end
+        return
+      end
       -- Fit MAJORS only: a far planet/field in the full set collapses the
       -- whole gameplay area into one pixel pile (the "stacked" bug).
       -- Bounding box over majors (planets excluded: r >= 5000 counts as
@@ -312,7 +367,7 @@ function NodeGraph:seedFromSystem ()
         self._restoreFocus = nil
         if n then
           self.focus = n.id
-          if self.inspector then self.inspector:show(n) end
+          self:showSelectionInfo(n)
         end
       end
     end
@@ -386,13 +441,52 @@ function NodeGraph:onUpdate (state)
       end
     end
   end
+  if self.visualMode == 'holo' and self.holoView then
+    self.holoView:update(self, state.dt)
+    self:refreshHoloInfo()
+  end
+end
+
+-- Explicit level changes (V) are not drills. Holo must discard any remote
+-- sector preview context so galaxy/sector seeding cannot inherit stale children.
+function NodeGraph:setGalaxyLevel (level)
+  self.galaxyLevel = level and true or false
+  if self.visualMode == 'holo' then
+    self.stack = {}
+    self.context = self.system
+    self.regionContext = nil
+    self.targetZoom = nil
+    self._restore, self._restoreFocus = nil, nil
+    self._holoInfoDismissed = nil
+    if self.holoInfoPanel then self.holoInfoPanel:setSubject(nil) end
+    self.infoPanelOpen = false
+  end
+  self.nodes, self.edges = {}, {}
+  self.focus, self.follow = nil, nil
+  self._fitted = false
 end
 
 -- The map toggle lifecycle: opening (or closing) resets to the sector level.
 -- Without this, F10-open after a drill left the EMPTY drilled level on screen.
 function NodeGraph:onEnable ()
-  while self:drillOut() do end  -- pop any drill levels
+  while #self.stack > 0 do self:drillOut() end  -- pop drill levels, keep sector/galaxy mode
+  -- F10 always opens the player's current sector first. Classic mode keeps its
+  -- existing level behavior; Holo treats the galaxy as the explicit back level.
+  if self.visualMode == 'holo' then
+    self.galaxyLevel = false
+    self.context = self.system
+    self.regionContext = nil
+    self.nodes, self.edges = {}, {}
+    self.focus, self.follow = nil, nil
+    self.targetZoom = nil
+    self._restore, self._restoreFocus = nil, nil
+    self._fitted = false
+  end
   if self.inspector then self.inspector:hide() end
+  self._holoInfoDismissed = nil
+  self._holoRMB = nil
+  if self.holoInfoPanel then self.holoInfoPanel:setSubject(nil) end
+  self.infoPanelOpen = false
 end
 
 -- Drill context (Phase 4): swap the seeding target without touching the
@@ -404,7 +498,7 @@ end
 -- carries the region alongside the entity context, so drilling out of a
 -- region returns to the sector view exactly as it was.
 function NodeGraph:drillInto (entity, keepZoom)
-  if entity == self.context then return false end
+  if entity == self.context and not self.galaxyLevel then return false end
   -- Only contexts whose children can actually seed may be drilled into.
   -- Childless targets (asteroids) and bodyless-children targets (factory
   -- sockets) would produce a blank level. Provider decides.
@@ -416,8 +510,13 @@ function NodeGraph:drillInto (entity, keepZoom)
     frame   = self._zFit and { zFit = self._zFit } or nil,
     focusId = self.focus,   -- re-selected on drillOut
     region  = self.regionContext,
+    galaxyLevel = self.galaxyLevel,
+    contextLabel = self.galaxyLevel and 'Universe'
+      or (self.context and (self.context.label or self.context.name))
+      or (self.regionState and self.regionState.sectorName) or 'Context',
   }
   self.context = entity
+  self.galaxyLevel = false
   self.nodes, self.edges = {}, {}
   self.focus, self.follow = nil, nil
   self._fitted = false
@@ -449,8 +548,13 @@ function NodeGraph:drillIntoRegion (region)
     frame   = self._zFit and { zFit = self._zFit } or nil,
     focusId = self.focus,
     region  = self.regionContext,
+    galaxyLevel = self.galaxyLevel,
+    contextLabel = self.galaxyLevel and 'Universe'
+      or (self.context and (self.context.label or self.context.name))
+      or (self.regionState and self.regionState.sectorName) or 'Context',
   }
   self.regionContext = region
+  self.galaxyLevel = false
   self.nodes, self.edges = {}, {}
   self.focus, self.follow = nil, nil
   self._fitted = false
@@ -464,19 +568,34 @@ end
 -- at seed) and asks the provider why not when it fails, so the UI can say
 -- "nothing to explore here" instead of doing nothing.
 function NodeGraph:tryDrill (n)
-  if not (n and n.entity) then return false end
-  if n.drillable and self:drillInto(n.entity, false) then return true end
-  if self.provider.noDrillReason and self.provider.noDrillReason(n.entity) then
+  if not n then return false end
+  -- Virtual provider nodes (galaxy sectors, logical contexts) have no entity
+  -- handle but still own a stable drill context.
+  local target = n.entity
+  if not target and n.contextId and self.visualMode == 'holo' and self.provider.resolveContext then
+    target = self.provider.resolveContext(n.contextId, self.regionState and self.regionState.sectors,
+      self.system, self.regionState and self.regionState.sectorIndex)
+  end
+  if not target then return false end
+  if n.drillable and self:drillInto(target, false) then return true end
+  if self.provider.noDrillReason and self.provider.noDrillReason(target) then
     self._drillFail = { id = n.id, t = Engine.GetTime() }
   end
   return false
 end
 
 function NodeGraph:drillOut ()
-  if #self.stack == 0 then return false end
+  if #self.stack == 0 then
+    if self.visualMode == 'holo' and not self.galaxyLevel then
+      self:setGalaxyLevel(true)
+      return true
+    end
+    return false
+  end
   local prev = self.stack[#self.stack]
   self.stack[#self.stack] = nil
   self.context = prev.context
+  if prev.galaxyLevel ~= nil then self.galaxyLevel = prev.galaxyLevel end
   self.regionContext = prev.region
   self.nodes, self.edges = {}, {}
   self.focus, self.follow = nil, nil
@@ -496,9 +615,17 @@ function NodeGraph:centerOnPlayer ()
     if n.entity == self.focusEntity then pn = n break end
   end
   if not pn then return end
-  self.focus, self.follow = pn.id, pn.id
-  self.pos.x, self.pos.y = pn.x + (pn.jx or 0), pn.y + (pn.jy or 0)
-  if self.inspector then self.inspector:show(pn) end
+  self.focus = pn.id
+  if self.visualMode == 'holo' then
+    -- The player is the constellation origin; world coordinates remain live
+    -- entity data and are not a camera target in this visual mode.
+    self.follow, self.targetZoom = nil, nil
+    self.pos.x, self.pos.y = 0, 0
+  else
+    self.follow = pn.id
+    self.pos.x, self.pos.y = pn.x + (pn.jx or 0), pn.y + (pn.jy or 0)
+  end
+  self:showSelectionInfo(pn)
 end
 
 -- End: re-fit the whole level (recompute pos/zoom + compression frame).
@@ -667,6 +794,10 @@ function NodeGraph:applyScroll (scrolled, mx, my, anchor)
   local _, _, vsx, vsy = self:getRectGlobal()
   if vsx <= 0 then return end
   self.targetZoom = nil -- hands on the wheel now
+  if self.visualMode == 'holo' and self.holoView and self.holoView.zoomAt then
+    self.holoView:zoomAt(self, mx, my, math.exp(kZoomSpeed * scrolled))
+    return
+  end
   -- Declutter offsets are computed once per level fit and never recomputed
   -- (see seedFromSystem), so zoom no longer has to freeze them.
   local ax, ay
@@ -767,6 +898,9 @@ local function drawnRadius (n, zoom)
 end
 
 function NodeGraph:nodeAt (mx, my)
+  if self.visualMode == 'holo' and self.holoView then
+    return self.holoView:nodeAt(self, mx, my)
+  end
   -- Majors first (rings are the click targets); minors only if nothing major
   -- is near, so dot clouds never steal clicks from stations. Hit-testing uses
   -- DRAWN size (a planet's world scale would otherwise make a 3000px+ click
@@ -973,7 +1107,7 @@ function NodeGraph:drawRegionMarkers (vx, vy, vsx, vsy)
   end
 end
 
-function NodeGraph:onDraw (focus, active)
+function NodeGraph:drawClassic (focus, active)
   local x, y, sx, sy = self:getRectGlobal()
 
   -- Translucent canvas: the live scene stays visible behind (reference §12).
@@ -1326,6 +1460,14 @@ function NodeGraph:onDraw (focus, active)
   Draw.Color(1, 1, 1, 1)
 end
 
+function NodeGraph:onDraw (focus, active)
+  if self.visualMode == 'holo' and self.holoView then
+    self.holoView:draw(self, focus, active)
+  else
+    self:drawClassic(focus, active)
+  end
+end
+
 -- The region marker under the cursor, if any.
 --
 -- Regions are not nodes -- they are places, and they have no entity -- so
@@ -1350,7 +1492,64 @@ function NodeGraph:regionAt (mx, my)
   return best
 end
 
+function NodeGraph:getSelectedNode ()
+  if self.visualMode == 'holo' and self.holoView then
+    return self.holoView:getSelectedNode(self)
+  end
+  return self.focus and self.nodes[self.focus] or nil
+end
+
+function NodeGraph:refreshHoloInfo ()
+  if self.visualMode ~= 'holo' or not self.holoInfoPanel then return end
+  local node = self:getSelectedNode()
+  if self._holoInfoDismissed and (not node or node.id ~= self._holoInfoDismissed) then
+    self._holoInfoDismissed = nil
+  end
+  if node and node.id ~= self._holoInfoDismissed then
+    self.holoInfoPanel:setSubject(node)
+    if self.holoInfoPanel.enable then self.holoInfoPanel:enable() end
+    self.infoPanelOpen = true
+  else
+    self.holoInfoPanel:setSubject(nil)
+    self.infoPanelOpen = false
+  end
+end
+
+function NodeGraph:showSelectionInfo (node)
+  if self.visualMode == 'holo' then
+    self.focus = node and node.id or nil
+    self:refreshHoloInfo()
+  elseif self.inspector then
+    if node then self.inspector:show(node) else self.inspector:hide() end
+  end
+end
+
+function NodeGraph:onHoloAction (action, node)
+  if action.id == 'drill' then
+    local live = node and self.nodes[node.id] or node
+    return self:tryDrill(live)
+  elseif action.id == 'unpack' then
+    self.zoom = clampZoom(math.max(self.zoom, (self._zFit or self.zoom) * 1.8))
+    return true, 'Cluster unpacked.'
+  elseif self.commands then
+    local ok, message = self.commands:execute(action, node)
+    self._holoActionMessage = message
+    return ok, message
+  end
+  return false, 'Action unavailable.'
+end
+
+local function hasWidgetFocus (state, target)
+  local widget = state and (state.active or state.focus or state.navFocus or state.panelFocus)
+  while widget do
+    if widget == target then return true end
+    widget = widget.parent
+  end
+  return false
+end
+
 function NodeGraph:onInput (state)
+  if self.holoInfoPanel and hasWidgetFocus(state, self.holoInfoPanel) then return end
   -- Arrows only (no WASD): as an in-game overlay the ship owns WASD, and
   -- panning the map must never fly the ship. Standalone SystemMap keeps WASD
   -- because nothing else is listening there.
@@ -1373,6 +1572,17 @@ function NodeGraph:onInput (state)
   if Input.GetPressed(Button.Keyboard.F2) then self.filter.rocks = not self.filter.rocks end
   if Input.GetPressed(Button.Keyboard.F3) then self.filter.places = not self.filter.places end
   if Input.GetPressed(Button.Keyboard.F4) then self.filter.routes = not self.filter.routes end
+  -- Tab cycles the constellation layout in Holo mode (spatial by default, then
+  -- the demo's radial/cardinal/rectilinear/spiral patterns). The layout is
+  -- cached and eased, so switching re-places smoothly rather than snapping.
+  if self.visualMode == 'holo' and Input.GetPressed(Button.Keyboard.Tab) then
+    local cycle = { 'spatial', 'radial', 'cardinal', 'rectilinear', 'spiral' }
+    local index = 1
+    for i = 1, #cycle do
+      if cycle[i] == (self.holoLayout or 'spatial') then index = i % #cycle + 1; break end
+    end
+    self.holoLayout = cycle[index]
+  end
   -- Home = recentre on YOU; End = re-fit the whole level.
   if Input.GetPressed(Button.Keyboard.Home) then self:centerOnPlayer() end
   if Input.GetPressed(Button.Keyboard.End) then self:refit() end
@@ -1383,10 +1593,34 @@ function NodeGraph:onInput (state)
   if Input.GetPressed(Button.Keyboard.Backtick) then
     self:drillOut()
   end
-  if Input.GetPressed(Button.Mouse.Right) then
+  if Input.GetPressed(Button.Keyboard.Backtick) then
     self:drillOut()
   end
   local mp = Input.GetMousePosition()
+  if self.visualMode == 'holo' then
+    -- Right button is the tilt grip: drag rotates/pitches the constellation
+    -- (the demo's near-3D view), a click without movement still goes Back.
+    if Input.GetPressed(Button.Mouse.Right) then
+      self._holoRMB = { x = mp.x, y = mp.y, moved = false }
+    end
+    if self._holoRMB then
+      if Input.GetDown(Button.Mouse.Right) then
+        local dx, dy = mp.x - self._holoRMB.x, mp.y - self._holoRMB.y
+        if dx * dx + dy * dy > 16 then self._holoRMB.moved = true end
+        if self._holoRMB.moved then
+          self.holoYaw = (self.holoYaw or 0) + dx * 0.006
+          self.holoPitch = math.max(-1.15,
+            math.min(1.15, (self.holoPitch or 0.18) + dy * 0.006))
+          self._holoRMB.x, self._holoRMB.y = mp.x, mp.y
+        end
+      else
+        if not self._holoRMB.moved then self:drillOut() end
+        self._holoRMB = nil
+      end
+    end
+  elseif Input.GetPressed(Button.Mouse.Right) then
+    self:drillOut()
+  end
   local down = Input.GetDown(Button.Mouse.Left)
   do
     local scrolled = Input.GetMouseScroll().y
@@ -1408,7 +1642,8 @@ function NodeGraph:onInput (state)
     self._drag = self:nodeAt(mp.x, mp.y)
     -- A region marker is a PLACE, not a body, so it is not in the node table
     -- and has to be hit-tested on its own.
-    self._dragRegion = (not self._drag) and self:regionAt(mp.x, mp.y) or nil
+    self._dragRegion = (self.visualMode ~= 'holo' and not self._drag)
+      and self:regionAt(mp.x, mp.y) or nil
     if self._dragRegion then
       -- A single click selects the region and centres the view on it; a
       -- double click drills into it, so the map shows what is IN that place.
@@ -1425,41 +1660,52 @@ function NodeGraph:onInput (state)
       end
     elseif self._drag then
       local dn = self._drag
-      self.focus = dn.id
-      self.follow = dn.id -- ease the view onto the selection (§13)
-      if self.inspector then self.inspector:show(dn) end
-      -- Open the NPC info panel (top-right, GameView.infoPanel) for NPC caps
-      -- clicked on the map (docs/npcwork.md) -- the map's NodeGraphInspector
-      -- already shows the raw entity data; the info panel gives the NPC view.
-      local gv = self.gameView
-      if gv and gv.infoPanel and dn.entity and dn.entity:getOwner() then
-        gv.infoPanel:setSubject(dn.entity)
-        gv.infoPanel:enable()
-      end
-      -- CLICK = center the map on this node and zoom toward it. Centered
-      -- anchor = no drift possible: scroll re-anchors at dead center every
-      -- tick, so "works a little then moves" cannot happen. Also fixes the
-      -- planet: 40px ring or not, it stays centered and scrolled-in.
-      -- DRILL = double-click on a node with children (sector -> zone members).
-      local now = Engine.GetTime()
-      if self._lastClick
-        and now - self._lastClick < 0.35
-        and self._lastClickNode == dn.id
-        and dn.entity ~= self.context then
-        self:tryDrill(dn)   -- double-click
+      if dn.isParent then
+        self:drillOut()
         self._lastClick = nil
+        self._drag = nil
       else
-        -- Centre the camera on the node. pos is WORLD space and linear, so
-        -- this is exact and stays centred through the zoom easing below.
-        self.pos.x, self.pos.y = dn.x + (dn.jx or 0), dn.y + (dn.jy or 0)
-        -- Absolute, size-appropriate target: never relative to the current
-        -- zoom (that compounded x4 per click, making fixed-world links appear
-        -- to grow), and robust to how wide the level fit happens to be.
-        -- Big things (regions) stay wide; small ones come close.
-        local rr = math.max(1, dn.r or 10)
-        self.targetZoom = clampZoom(math.min(1.0, math.max(0.2, 40 / rr)))
-        self._lastClick = now
-        self._lastClickNode = dn.id
+        self.focus = dn.id
+        self.follow = (self.visualMode == 'holo') and nil or dn.id
+        self:showSelectionInfo(dn)
+        -- Open the NPC info panel (top-right, GameView.infoPanel) for NPC caps
+        -- clicked on the map (docs/npcwork.md) -- the map's NodeGraphInspector
+        -- already shows the raw entity data; the info panel gives the NPC view.
+        local gv = self.gameView
+        if gv and gv.infoPanel and dn.entity and dn.entity:getOwner() then
+          gv.infoPanel:setSubject(dn.entity)
+          gv.infoPanel:enable()
+        end
+        -- DRILL = double-click on a node with children (sector -> zone members).
+        local now = Engine.GetTime()
+        if self._lastClick
+          and now - self._lastClick < 0.35
+          and self._lastClickNode == dn.id
+          and dn.entity ~= self.context then
+          self:tryDrill(dn)   -- double-click
+          self._lastClick = nil
+        else
+          if self.visualMode == 'holo' then
+            -- Holo selection centres on the visual constellation slot. It does
+            -- not drag the live entity or apply the classic world-radius zoom.
+            local layout = self.holoView.getLayoutPosition
+              and self.holoView:getLayoutPosition(dn.id)
+            if layout then self.pos.x, self.pos.y = layout.x, layout.y end
+            self.follow, self.targetZoom = nil, nil
+          else
+            -- Centre the camera on the node. pos is WORLD space and linear, so
+            -- this is exact and stays centred through the zoom easing below.
+            self.pos.x, self.pos.y = dn.x + (dn.jx or 0), dn.y + (dn.jy or 0)
+            -- Absolute, size-appropriate target: never relative to the current
+            -- zoom (that compounded x4 per click, making fixed-world links appear
+            -- to grow), and robust to how wide the level fit happens to be.
+            -- Big things (regions) stay wide; small ones come close.
+            local rr = math.max(1, dn.r or 10)
+            self.targetZoom = clampZoom(math.min(1.0, math.max(0.2, 40 / rr)))
+          end
+          self._lastClick = now
+          self._lastClickNode = dn.id
+        end
       end
     end
     self._panAt = { x = mp.x, y = mp.y }
@@ -1468,7 +1714,7 @@ function NodeGraph:onInput (state)
     self._dragMoved = false
   end
   if down then
-    if self._drag then
+    if self._drag and self.visualMode ~= 'holo' then
       -- A press only becomes a genuine DRAG once the cursor actually moves.
       -- A plain click must NOT relocate the node: the click already centres
       -- the camera on it, and the same-frame drag used to fight that (and
@@ -1484,10 +1730,15 @@ function NodeGraph:onInput (state)
         self._drag.x, self._drag.y = wx - (self._drag.jx or 0), wy - (self._drag.jy or 0)
         self._drag.tx, self._drag.ty = self._drag.x, self._drag.y
       end
-    elseif self._panAt then
+    elseif self._panAt and not self._drag
+      and (mp.x ~= self._panAt.x or mp.y ~= self._panAt.y) then
       self.follow, self.targetZoom = nil, nil -- manual pan breaks follow too
-      self.pos.x = self.pos.x - (mp.x - self._panAt.x) / self.zoom
-      self.pos.y = self.pos.y - (mp.y - self._panAt.y) / self.zoom
+      if self.visualMode == 'holo' and self.holoView and self.holoView.pan then
+        self.holoView:pan(self, self._panAt.x, self._panAt.y, mp.x, mp.y)
+      else
+        self.pos.x = self.pos.x - (mp.x - self._panAt.x) / self.zoom
+        self.pos.y = self.pos.y - (mp.y - self._panAt.y) / self.zoom
+      end
       self._panAt = { x = mp.x, y = mp.y }
     end
   else
@@ -1538,6 +1789,20 @@ function NodeGraph.Create (system, opts)
   -- Category filters (F5 ships / F6 rocks / F7 places / F8 routes).
   self.filter = { ships = true, rocks = true, places = true, routes = true }
   self.inspector = Inspector.Create(self)
+  self.visualMode = o.visualMode or 'classic'
+  self.commands = o.commands
+  self.player = o.player or o.focusEntity
+  self.holoPitch = o.holoPitch or 0.18
+  self.holoYaw = o.holoYaw or 0
+  if self.visualMode == 'holo' then
+    self.holoView = HoloView.Create(self, o.holoRenderer)
+    self.holoInfoPanel = HoloInfoPanel.Create({
+      player = self.player,
+      onAction = function (action, node) return self:onHoloAction(action, node) end,
+      onClose = function () self._holoInfoDismissed = self.focus end,
+    })
+    self:add(self.holoInfoPanel, false)
+  end
   self.pos = Vec2f(0, 0)
   self.zoom = 1.0
   return self

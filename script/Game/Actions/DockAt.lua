@@ -27,6 +27,11 @@ function DockAt:getName ()
   return format('DockAt %s', self.target:getName())
 end
 
+function DockAt:onStop (e)
+  local controller = e.getThrustController and e:getThrustController()
+  if controller then controller:clear() end
+end
+
 function DockAt:onUpdateActive (e, dt)
   if not TargetValidity.Usable(self.target) then
     e:popAction()

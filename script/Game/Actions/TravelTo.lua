@@ -16,6 +16,11 @@ function TravelTo:getName ()
   return format('TravelTo %s', self.gate:getName())
 end
 
+function TravelTo:onStop (e)
+  local controller = e.getThrustController and e:getThrustController()
+  if controller then controller:clear() end
+end
+
 function TravelTo:onStart (e)
   local distance, speed, eta = NpcTravel.NormalEta(e, self.gate)
   NpcLog.Event(e, format('gate approach %s -> sector %s dist=%.0f normalSpeed=%.0f eta=%.1fs (%s)',

@@ -38,6 +38,7 @@ PHX_API int   ImmBatch_KeyMatch  (int modeA, float rA, float gA, float bA, float
  *   line  : pa = (p1, p2)      pb = (origin, size)
  *   panel : pa = (padding, size, innerAlpha)       pb = (bevel, 0,0,0)
  *   ring  : pa = (radius, size, 0)                 pb unused
+ *   point : pa/pb unused (circular soft field dot)
  * `a` is the final alpha (alpha stack already baked by the caller).
  * Kept in sync with the WidgetShader and blend constants in DrawEx.lua. */
 enum {
@@ -45,6 +46,7 @@ enum {
   WidgetShader_Line  = 1,
   WidgetShader_Panel = 2,
   WidgetShader_Ring  = 3,
+  WidgetShader_Point = 4,
 };
 PHX_API void Draw_WidgetRect (
   int shader, int blend,

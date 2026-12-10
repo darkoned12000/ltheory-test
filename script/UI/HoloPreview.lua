@@ -12,14 +12,17 @@ local WIRE = { r = 0.25, g = 0.72, b = 1.0, a = 0.92 }
 function Preview.BuildLines (entity)
   if not entity then return nil end
   local cached = cache[entity]
-  if cached ~= nil then return cached ~= false and cached or nil end
   local mesh = TargetInfo.ResolveMesh(entity)
-  if not mesh then cache[entity] = false; return nil end
+  -- Only SUCCESSES are cached. A failure is often transient (mesh still
+  -- streaming in on the frame the map opened), and the old permanent `false`
+  -- entry is exactly how a live card got stuck on the generic schematic.
+  if cached and cached.mesh == mesh then return cached.lines end
+  if not mesh then return nil end
   local okV, count = pcall(function () return mesh:getVertexCount() end)
-  if not (okV and count and count > 0) then cache[entity] = false; return nil end
+  if not (okV and count and count > 0) then return nil end
   local getData = mesh.getVertexData
   local data = getData and getData(mesh)
-  if not data then cache[entity] = false; return nil end
+  if not data then return nil end
   local verts = ffi.cast('struct Vertex*', data)
   local radius = 0
   for i = 0, count - 1 do
@@ -27,12 +30,12 @@ function Preview.BuildLines (entity)
     local r = math.sqrt(v.px * v.px + v.py * v.py + v.pz * v.pz)
     if r > radius then radius = r end
   end
-  if radius < 1e-6 then cache[entity] = false; return nil end
+  if radius < 1e-6 then return nil end
   local okI, indexCount = pcall(function () return mesh:getIndexCount() end)
-  if not (okI and indexCount and indexCount > 0) then cache[entity] = false; return nil end
+  if not (okI and indexCount and indexCount > 0) then return nil end
   local getIndexData = mesh.getIndexData
   local indexData = getIndexData and getIndexData(mesh)
-  if not indexData then cache[entity] = false; return nil end
+  if not indexData then return nil end
   local indices = ffi.cast('int32_t*', indexData)
   local yaw, pitch = 0.7, 0.4
   local cy, sy = math.cos(yaw), math.sin(yaw)
@@ -57,7 +60,7 @@ function Preview.BuildLines (entity)
     n = n + 1; lines[n * 4 - 3], lines[n * 4 - 2], lines[n * 4 - 1], lines[n * 4] = cx, cy2, ax, ay
     ti = ti + step
   end
-  cache[entity] = lines
+  cache[entity] = { mesh = mesh, lines = lines }
   return lines
 end
 
@@ -67,10 +70,17 @@ function Preview.Draw (x, y, sx, sy, preview)
   if not lines then return false end
   local cx, cy = x + sx * 0.5, y + sy * 0.5
   local scale = math.min(sx, sy) * 0.36
+  -- Use the same plain immediate line path as the Target Info panel when it is
+  -- available. DrawEx.Line is additive with a soft halo; a few hundred mesh
+  -- edges then sum into a glowing blob instead of a readable vector drawing.
+  local plain = Draw and Draw.Line and Draw.Color
+  if plain then Draw.Color(WIRE.r, WIRE.g, WIRE.b, WIRE.a) end
   for i = 1, #lines, 4 do
-    DrawEx.Line(cx + lines[i] * scale, cy - lines[i + 1] * scale,
-      cx + lines[i + 2] * scale, cy - lines[i + 3] * scale, WIRE)
+    local ax, ay = cx + lines[i] * scale, cy - lines[i + 1] * scale
+    local bx, by = cx + lines[i + 2] * scale, cy - lines[i + 3] * scale
+    if plain then Draw.Line(ax, ay, bx, by) else DrawEx.Line(ax, ay, bx, by, WIRE) end
   end
+  if plain then Draw.Color(1, 1, 1, 1) end
   return true
 end
 
