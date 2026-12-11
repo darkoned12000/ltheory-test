@@ -262,7 +262,20 @@ function Renderer:draw (graph, focus, active)
   end
 
   if self.showGrid then
-    for _, gridRadius in ipairs({ 160, 320, 480 }) do
+    -- The grid is a spatial reference, so its spacing comes from the
+    -- constellation's own extent, not a fixed 160/320/480. A huge sector and
+    -- a ship hull both get three readable rings.
+    local extent = 0
+    for i = 1, #graph.activeNodes do
+      local n = graph.activeNodes[i]
+      local d = math.sqrt((n.x or 0) ^ 2 + (n.y or 0) ^ 2)
+      if d > extent then extent = d end
+    end
+    if graph.hubVis and graph.hubVis.x then
+      extent = math.max(extent, math.sqrt(graph.hubVis.x ^ 2 + graph.hubVis.y ^ 2))
+    end
+    local gridBase = extent > 1 and extent / 2.4 or 160
+    for _, gridRadius in ipairs({ gridBase, gridBase * 2, gridBase * 3 }) do
       local px, py
       for s = 0, 48 do
         local a = s / 48 * math.pi * 2
@@ -456,6 +469,36 @@ function Renderer:draw (graph, focus, active)
           ring(node._sx, node._sy, node._sr, color)
           ring(node._sx, node._sy, math.max(1.5, node._sr * 0.28), HUB, 2)
         end
+      end
+    end
+  end
+
+  -- Off-screen majors: the classic map clamps them to the frame; in Holo they
+  -- were simply culled. A chevron on the border keeps the constellation
+  -- navigable when zoomed into one part of it.
+  local offscreen = 0
+  for i = 1, #graph.activeNodes do
+    local node = graph.activeNodes[i]
+    if offscreen < 20 and node._sx and node._sy
+      and (node.data.major or node.isShip or node.isPlayer)
+      and not visible(node, vx, vy, vsx, vsy, 0) then
+      local cx, cy = vx + vsx * 0.5, vy + vsy * 0.5
+      local dx, dy = node._sx - cx, node._sy - cy
+      local d = math.sqrt(dx * dx + dy * dy)
+      if d > 1e-6 then
+        local ux, uy = dx / d, dy / d
+        local margin = 28
+        local hw = math.max(1, vsx * 0.5 - margin)
+        local hh = math.max(1, vsy * 0.5 - margin)
+        local t = math.min(hw / math.max(1e-6, math.abs(ux)),
+          hh / math.max(1e-6, math.abs(uy)))
+        local px, py = cx + ux * t, cy + uy * t
+        local color = node.color or (node.data and node.data.color) or CYAN
+        local size = 7
+        local bx, by = px - ux * size, py - uy * size
+        DrawEx.Line(bx - uy * size * 0.7, by + ux * size * 0.7, px, py, color)
+        DrawEx.Line(bx + uy * size * 0.7, by - ux * size * 0.7, px, py, color)
+        offscreen = offscreen + 1
       end
     end
   end

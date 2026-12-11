@@ -685,7 +685,7 @@ function LTheory:onInit ()
   -- The Ship View: a SECOND NodeGraph instance over the player's own ship.
   -- It shares the renderer, layout and info stack with the map but not its
   -- camera, filters or drill stack. 'I' toggles it (GameView owns the key).
-  self.shipProvider = UI.ShipProvider.Create(self.player)
+  self.shipProvider = UI.ShipProvider.Create(self.player, self.commands)
   self.shipGraph = UI.NodeGraph.Create(self.shipProvider.rootContext(), {
     focusEntity = self.player and self.player:getControlling(),
     player = self.player,
@@ -2170,6 +2170,10 @@ function LTheory:updateInteractionTest (dt)
     self.__interactStage = 2
     local station = self.sectorStation
     if not station then fail('no sector station') return end
+    -- The player starts broke; seed a wallet so the quantity actions have
+    -- buy capacity to show (the UI integration does the same).
+    local playerShip = self.player and self.player:getControlling()
+    if playerShip and playerShip.addCredits then playerShip:addCredits(1000) end
     self:openInteraction(station)
     if not self.interactionGraph:isEnabled() then
       fail('interaction view did not open') return
@@ -2221,6 +2225,27 @@ function LTheory:updateInteractionTest (dt)
       printf('[INTERACT] PASS: %s -> %s (%s)', tostring(action.id),
         tostring(ok), tostring(why))
       self.interactionGraph:drillOut()
+
+      -- Detailed quantities: the per-item context prices whole lots from the
+      -- live market, wallet and hold.
+      local units2 = self.interactionProvider.children(tradeCtx, false)
+      local itemCtxIds = {}
+      for i = 1, #units2 do
+        if units2[i].cat == 'trade' and units2[i].contextId then
+          itemCtxIds[#itemCtxIds + 1] = units2[i].contextId
+        end
+      end
+      local maxQuantityActions = 0
+      for i = 1, #itemCtxIds do
+        local c = self.interactionProvider.contexts[itemCtxIds[i]]
+        local qty = self.interactionProvider.children(c, false)
+        local n = 0
+        for j = 1, #qty do if qty[j].actions then n = n + 1 end end
+        if n > maxQuantityActions then maxQuantityActions = n end
+      end
+      if maxQuantityActions == 0 then fail('trade items exposed no quantity actions') return end
+      printf('[INTERACT] PASS: trade items exposed up to %d quantity actions',
+        maxQuantityActions)
     end
     self.interactionGraph:disable()
     printf('[INTERACT] ALL CHECKS PASSED')

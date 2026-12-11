@@ -851,6 +851,20 @@ do
   _G.__input.mouse = { x = 500, y = 500 }
   ok(holo:nodeAt(500, 500) == holoHit,
     'Holo mode: node hit-testing delegates to the visual layout adapter')
+  holo:onInput({ dt = 0.016 })
+  ok(holo.holoHoveredId == 'holo-hit',
+    'Holo input tracks the hovered node (hot beams, labels, tooltips)')
+  holo.holoView.nodeAt = function () return nil end
+  holo:onInput({ dt = 0.016 })
+  ok(holo.holoHoveredId == nil, 'Holo hover clears when the cursor leaves a node')
+  local pops = 0
+  local realDrillOut = holo.drillOut
+  holo.drillOut = function () pops = pops + 1; return true end
+  _G.__input.pressed[Button.Keyboard.Backtick] = true
+  holo:onInput({ dt = 0.016 })
+  _G.__input.pressed[Button.Keyboard.Backtick] = nil
+  holo.drillOut = realDrillOut
+  ok(pops == 1, 'one Backtick press pops exactly one level')
 
   holo.galaxyLevel, holo.stack = false, {}
   holo:onEnable()

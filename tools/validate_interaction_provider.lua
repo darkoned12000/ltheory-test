@@ -8,6 +8,16 @@ local root = src:gsub('/tools/validate_interaction_provider%.lua$', '')
 if root == src then root = '.' end
 package.path = root .. '/script/?.lua;' .. package.path
 
+-- The engine's global class/subclass helpers are not present in a bare
+-- luajit run; the modules the provider pulls in (Item and friends) need them.
+function class (ctor)
+  local cls = {}; cls.__index = cls
+  return setmetatable(cls, { __call = function (T, ...)
+    local self = setmetatable({}, T); if ctor then ctor(self, ...) end; return self
+  end })
+end
+function insert (t, value) t[#t + 1] = value end
+
 local failures, checks = 0, 0
 local function check (name, ok, detail)
   checks = checks + 1
@@ -22,6 +32,8 @@ end
 local loaded, InteractionProvider = pcall(require, 'UI.InteractionProvider')
 check('InteractionProvider module loads', loaded, InteractionProvider)
 if not loaded then finish() end
+local Item = require('Game.Item')
+require('Game.Content')
 
 local function byId (units)
   local out = {}
@@ -43,6 +55,9 @@ commands = {
     return true
   end,
   navigation = function () return nil end,
+  needsConfirm = function (_, action)
+    return action.dangerous == true or (tonumber(action.cost) or 0) >= 100
+  end,
 }
 
 local station = {
@@ -62,10 +77,8 @@ local station = {
       isOpen = function () return true end,
       quotes = function ()
         return {
-          { item = { getName = function () return 'Iron Ore' end },
-            bid = 5, ask = 7, bidCount = 10, askCount = 4 },
-          { item = { getName = function () return 'Gold' end },
-            bid = 38, ask = 42, bidCount = 2, askCount = 1 },
+          { item = Item.Iron, bid = 5, ask = 7, bidCount = 10, askCount = 4 },
+          { item = Item.Gold, bid = 38, ask = 42, bidCount = 2, askCount = 1 },
         }
       end,
     }
@@ -86,6 +99,18 @@ local ship = {
   getPos = function () return { x = 0, y = 0, z = 0 } end,
   getForward = function () return { x = 1, y = 0, z = 0 } end,
   getParent = function () return nil end,
+  shipKind = 'fighter',
+  hasHealth = function () return true end, health = 500, healthMax = 1000,
+  credits = 1000,
+  hasCredits = function (self, n) return (self.credits or 0) >= (n or 0) end,
+  getCredits = function (self) return self.credits or 0 end,
+  hasInventory = function () return true end,
+  getInventoryFree = function () return 100 end,
+  getItemCount = function () return 20 end,
+  sockets = {
+    { type = 'Turret', typeIndex = 1, child = { equipmentId = 'turret-mk1' } },
+    { type = 'Thruster', typeIndex = 1, child = nil },
+  },
 }
 local player = { getControlling = function () return ship end }
 
@@ -142,21 +167,36 @@ check('systems lists attached children when the target has no sockets',
 
 local tradeCtx = provider.resolveContext('interact:trade')
 local trade = byId(provider.children(tradeCtx, false))
-check('trade exposes the market action and per-commodity buy/sell',
-  trade['trade:open'] and trade['trade:buy:Iron Ore'] and trade['trade:sell:Iron Ore']
-    and trade['trade:buy:Gold'])
+check('trade exposes the market action and per-commodity item nodes',
+  trade['trade:open'] and trade['trade:item:Iron Ore'] and trade['trade:item:Gold'])
 check('trade badges come from the router',
-  trade['trade:buy:Iron Ore'].actions[1].enabled == false
-    and trade['trade:buy:Iron Ore'].actions[1].reason == 'Dock to trade.'
+  trade['trade:item:Iron Ore'].actions[1].enabled == false
+    and trade['trade:item:Iron Ore'].actions[1].reason == 'Dock to trade.'
     and commands.asked['buy:Iron Ore'] == true)
-check('market quote depth is shown on the action node',
-  trade['trade:buy:Iron Ore'].info.stats[1].value == '5'
-    and trade['trade:buy:Iron Ore'].info.stats[2].value == '7')
+check('market quote depth is shown on the item node',
+  trade['trade:item:Iron Ore'].info.stats[1].value == '5'
+    and trade['trade:item:Iron Ore'].info.stats[2].value == '7')
+
+local ironCtx = provider.tradeItemContext(Item.Iron)
+local ironById = byId(provider.children(ironCtx, false))
+check('a trade item offers quantities from live stock, credits and cargo',
+  ironById['trade:buy:4'] ~= nil and ironById['trade:buy:2'] ~= nil
+    and ironById['trade:sell:10'] ~= nil and ironById['trade:buy:10'] == nil,
+  tostring(ironById['trade:buy:4'] ~= nil) .. ' / ' .. tostring(ironById['trade:sell:10'] ~= nil))
+check('quantity actions price the whole lot',
+  ironById['trade:buy:4'].actions[1].cost == 28
+    and ironById['trade:buy:4'].label:find('28 cr', 1, true) ~= nil,
+  ironById['trade:buy:4'].label)
 
 local services = byId(provider.children(provider.resolveContext('interact:services'), false))
-check('services name what the station offers and what is not implemented yet',
-  services['service:repair'] and services['service:refit']
+check('services offer real dock work and name the automatic ones',
+  services['service:repair'] and services['service:refit:Turret']
     and services['service:market'])
+check('a costly service waits for confirmation',
+  services['service:repair'].actions[1].submenu ~= nil
+    and services['service:repair'].actions[1].submenu.actions[1].confirmed == true
+    and services['service:refit:Turret'].actions[1].submenu ~= nil,
+  services['service:repair'] and services['service:repair'].actions[1].label)
 
 local social = byId(provider.children(provider.resolveContext('interact:social'), false))
 check('social lists hail (with the router reason) and docked vessels',

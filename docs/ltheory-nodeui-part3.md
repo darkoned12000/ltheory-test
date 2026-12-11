@@ -1,6 +1,6 @@
 # Limit Theory Reboot: Node UI Part 3 — Ship View and Interaction View
 
-**Status:** Phases 0–3 implemented on `nodeui3`; Phases 4–5 are proposals.
+**Status:** Phases 0–4 implemented on `nodeui3`; Phase 5 is the remaining proposal.
 **Date:** 2026-12-10.
 **Builds on:** `docs/ltheory-node-ui.md` (the node UI thesis) and
 `docs/ltheory-nodeui-part2.md` (the demo, the live F10 map, the provider
@@ -728,6 +728,23 @@ buy/sell quantities, receipts and panel refresh.
 Acceptance: wallet and inventory invariants hold; every destructive action is
 confirmed; a failed action changes nothing.
 
+**Implemented on `nodeui3`:** `InteractionCommands:needsConfirm` decides what
+must be shown twice (destructive actions always, spends at or above
+`Config.game.confirmCost`, default 1000), and `UI.NodeActions` attaches a
+Confirm/Cancel submenu that names the action, target and quantity. The router
+checks the rule again before running, so the submenu is a promise it keeps.
+Dock services are real actions now: Repair pushes `Actions.Repair`, and Refit
+pushes `Actions.Refit` for the next turret/thruster tier, both gated on being
+docked, the shipyard, and credits. Trade item contexts offer 1/10/half/all buy
+and sell lots priced from the live book; cargo stacks offer transfer to a docked
+station (rolled back if the station hold is full) and confirmed jettison (a
+recoverable space drop is still future work). `Commands.receipt` records the
+authoritative result, the info panel shows it and re-reads the selected node via
+`InfoPanel:refreshSubject`, and every failure path leaves wallet, hold and
+action stack untouched. Covered by `tools/validate_transactions.lua` (15
+invariant checks), the extended Interaction provider and command validators, and
+the interaction integration's quantity drill-down.
+
 ### Phase 5 — Future data and polish
 
 Deliver: skills/missions/bases contexts when their systems exist; item icons;
@@ -782,6 +799,122 @@ without view changes.
    time. Enforce a single active screen in the app.
 10. **Future systems.** Skills/missions/bases have no canonical data model yet;
     the contracts in §4.11 are proposals, not existing APIs.
+
+## 12. Polish and next-wave roadmap (2026-12-11 review)
+
+A full pass over the NodeUI stack (`NodeGraph`, `HoloView`, `HoloRenderer`,
+`HoloLayout`, `HoloField`, `HoloPreview`, `HoloInfoPanel`, the providers and
+profiles, the UI shaders and the validators) found these opportunities. They
+are grouped into three waves so each can land and be reviewed on its own.
+
+### 12.1 Defects and rough edges found
+
+| Issue | Where | Effect |
+|---|---|---|
+| Live hover is never wired | `holoHoveredId` is read by `HoloView` but assigned nowhere | Hover beams, hover labels and the modifier tooltip never fire outside the demo |
+| Backtick drills twice | Two identical `Input.GetPressed(Backtick)` blocks in `NodeGraph:onInput` | One press pops two contexts (or closes a view after popping one) |
+| Info card is cramped | `HoloInfoPanel`: 2 stats, 4 actions, 3 description lines, fixed 320×430 | Rich providers already have more data than the card can show |
+| Shared scratch table | `ShipProvider` / `InteractionProvider` return the same `_units` table per call | A nested provider call invalidates an outer iteration (hit during the Phase 4 integration) |
+| Holo lacks classic's aids | Edge-hover readout, breadcrumb, symbol key, region markers and off-screen indicators exist only in `drawClassic` | The new views are richer but functionally poorer than the old map |
+| No gamepad in live Holo | Only the demo `HoloGraph` has `gamepadSelection` | The plan already calls for porting it |
+| `NodeGraph.lua` is a monolith | ~1900 lines mixing camera, input, seeding, classic draw and test hooks | Most visual work has to touch one large file |
+| Fixed-pixel chrome | `fontScale` scales text but panel sizes, stat rows and grid rings do not | Small screens clip; a huge sector has an invisible grid |
+| Unbounded label cache | `textWidths` in `HoloRenderer` never prunes | Slow growth over long sessions |
+| Mirrored shader enums | `WidgetShader_Ring = 3`, `FieldPoint = 4` duplicated from C++ | Silent breakage if the enum moves |
+
+### 12.2 Wave 1 — quick wins (low risk, high payoff)
+
+1. **Wire hover.** Set `holoHoveredId` from `holoView:nodeAt` on the mouse each
+   frame. This alone activates the hot edge beams, hover label priority and the
+   existing modifier tooltip.
+2. **Remove the duplicate Backtick handler.**
+3. **Let the info card breathe.** Dynamic layout: description wraps to the
+   available space, stats render in two columns for as many rows as fit, more
+   actions are shown, overflow is reported instead of silently dropped.
+4. **Scale the grid** from the layout extent instead of fixed 160/320/480.
+5. **Off-screen chevrons.** Clamp major nodes that are outside the view to the
+   frame edge with a direction marker, as the classic map already does for
+   hit-testing.
+6. **Fit/zoom easing** and a zoom percentage readout.
+7. **Legend from the profile** (`profile.categories` shape/colour chips).
+8. **Per-view accent colour**, so Ship, Interaction and Map read as siblings
+   with distinct identities.
+
+### 12.3 Wave 2 — the "wow" features
+
+**Map (F10)**
+
+- Economy, ownership, danger or faction overlays as toggleable filters.
+- Multi-leg route planning across sectors with per-leg ETA.
+- Discovery state from the scanner DB (dim unexplored sectors and places).
+- Region boundaries in Holo (classic draws them today).
+- Minimap inset while zoomed, and `/` search that highlights matching nodes.
+
+**Ship View (I)**
+
+- Power/heat/mass budgets: reactor output vs draw, over-budget modules tinted.
+- Damage arcs around the hull, not only the aggregate status colour.
+- Group hardpoints by socket type as sub-contexts.
+- Cargo capacity bar and current-station price comparison on item cards.
+- Item glyph previews (see §12.5).
+- Assets: "Set course to asset" through the existing `goto` router.
+- Equipment comparison: current tier vs next, with the stat deltas.
+
+**Interaction View (O)**
+
+- A real market ladder: asks above, bids below, size bars, spread, your
+  position highlighted.
+- Production flow diagram for factories with live rates.
+- Repair/refit quotes showing before → after inside the confirm node.
+- Receipt strip / recent transaction history (the router already records
+  receipts).
+
+**Across all views**
+
+- Animated context transitions (port the demo's `enterContext`: children
+  emanate from the clicked node and scale in).
+- Clickable breadcrumb instead of the informational text path.
+- Saved view state per profile, with an explicit reset to root.
+- Command palette, hover cards for every node, and UI sounds/haptics.
+- Themes and a UI-scale setting.
+
+### 12.4 Wave 3 — platform and architecture
+
+- **Split `NodeGraph`** into camera, input, seeding, classic renderer and test
+  hooks.
+- **Provider contract + testkit**: a shared `tools/provider_testkit.lua` and a
+  documented interface so a new view does not rebuild the same stubs.
+- **Snapshot provider output** instead of sharing `_units` across calls.
+- **Standardise the call convention** (providers are dot-called tables,
+  contexts colon-called objects) and enforce it in a validator.
+- **Context-id registry** rather than ad-hoc `ship:` / `interact:` strings.
+- **Spatial hash for `HoloLayout.separate`** (currently O(n²) per iteration).
+- **Cache market quotes per frame**, cap the label cache, and add an
+  allocation-budget test for the hot seeding loop.
+- **Golden screenshot tests** using the captures the integration tests
+  already produce.
+- **Accessibility**: UI scale, reduced motion, and gamepad parity from the
+  demo.
+
+### 12.5 Item previews and other "not done yet" systems
+
+Items have no meshes. The cheapest good-looking option is a deterministic
+glyph: hash the item name into a small crate/gem outline, tint it by commodity
+kind, and draw it through the existing `HoloInfoPanel` schematic path as
+`preview = { kind = 'item', item = item }`. The same slot can later show icons
+or generated art without touching the providers.
+
+Skills, missions, bases, crafting and conversations have no data models in this
+checkout. The Ship and Interaction providers already hide absent contexts; when
+those systems land they should arrive as new contexts and info cards, not as
+new widgets (§4.11).
+
+### 12.6 Suggested order
+
+1. Wave 1 in one pass (hover, Backtick, info card, grid, off-screen markers).
+2. Drill transition + depth/parallax + legend/accent (the visual identity pass).
+3. Market ladder, production flow and item glyphs (the "useful" pass).
+4. Platform work (split `NodeGraph`, provider testkit, gamepad, UI scale).
 
 ## Appendix A — Provider record examples
 

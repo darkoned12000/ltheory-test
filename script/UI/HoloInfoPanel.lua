@@ -19,7 +19,7 @@ local CRIMSON = { r = 1.00, g = 0.30, b = 0.40, a = 0.95 }
 local TEXT = { r = 0.86, g = 0.94, b = 1.00, a = 0.96 }
 local MUTED = { r = 0.55, g = 0.72, b = 0.84, a = 0.88 }
 local GREEN = { r = 0.35, g = 0.95, b = 0.55, a = 0.95 }
-local MAX_ACTIONS = 4
+local MAX_ACTIONS = 6
 
 function HoloButton:click (state)
   if self.action and self.action.enabled == false then return end
@@ -148,7 +148,7 @@ function InfoPanel.Create (opts)
     player = opts.player,
     originX = 0, originY = 0, x = 0, y = 0,
   }, InfoPanel)
-  self:setSize(320, 430)
+  self:setSize(360, 540)
   self:setEState(Container.EState.Disabled)
   self.closeButton = setmetatable({
     text = 'X', action = { id = 'close', label = 'Close', enabled = true },
@@ -221,6 +221,21 @@ function InfoPanel:setSubject (node)
   return self
 end
 
+function InfoPanel:refreshSubject ()
+  local node = self.subject
+  if not node then return self end
+  local info = node.info or {}
+  self.title = tostring(info.title or node.label or node.id or 'Object')
+  self.subtitle = tostring(info.subtitle or node.sublabel or node.cat or 'Node')
+  self.description = info.description or ''
+  self.stats = info.stats or {}
+  self.actions = node.actions or {}
+  -- A transaction closes any confirm submenu it was launched from.
+  self.menuStack, self.menuTitle = {}, ''
+  self:rebuildActions()
+  return self
+end
+
 function InfoPanel:setStatus (text)
   self.status = tostring(text or '')
   return self
@@ -240,8 +255,8 @@ function InfoPanel:rebuildActions ()
     local button = setmetatable({
       text = tostring(action.label or action.id),
       action = action,
-      originX = 0, originY = 0, x = 16, y = 0, sx = 288, sy = 28,
-      fixedSX = 288, fixedSY = 28, align = false, clamp = false,
+      originX = 0, originY = 0, x = 16, y = 0, sx = self.sx - 32, sy = 28,
+      fixedSX = self.sx - 32, fixedSY = 28, align = false, clamp = false,
     }, HoloButton)
     button:setOnClick(function () self:activateAction(action) end)
     self.actionButtons[i] = button
@@ -264,13 +279,18 @@ function InfoPanel:onLayoutPos (px, py, psx, psy)
   self.y = py + 20
 end
 
+function InfoPanel:metrics ()
+  local actionStart = self.sy - 16 - #self.actionButtons * 32
+  return actionStart, actionStart - 18
+end
+
 function InfoPanel:onLayoutPosChildren ()
   local ox, oy = self:getPosGlobal()
   self.closeButton.x, self.closeButton.y = self.sx - 34, 8
   self.closeButton:layoutPos(ox, oy, 0, 0, self.sx, self.sy)
   self.backButton.x, self.backButton.y = 16, 8
   self.backButton:layoutPos(ox, oy, 0, 0, self.sx, self.sy)
-  local startY = self.sy - 16 - #self.actionButtons * 32
+  local startY = self:metrics()
   for i = 1, #self.actionButtons do
     local button = self.actionButtons[i]
     button.x, button.y = 16, startY + (i - 1) * 32
@@ -306,21 +326,41 @@ function InfoPanel:onDraw (focus, active)
   schematic(previewKind or node.cat or 'object',
     x + 16, y + 54, sx - 32, 120, Engine.GetTime(), descriptor)
 
-  local lines = wrapText(self.description, 42, 3)
+  -- The card is laid out from the content down and the actions up, so a
+  -- rich subject uses the space it has instead of being cut at two stats.
+  local lines = wrapText(self.description, 46, 4)
+  local descTop = y + 182
   for i = 1, #lines do
-    DrawEx.TextAlpha('Share', lines[i], 12, x + 16, y + 182 + (i - 1) * 16,
+    DrawEx.TextAlpha('Share', lines[i], 12, x + 16, descTop + (i - 1) * 16,
       sx - 32, 16, 0.72, 0.84, 0.92, 0.92, 0, 0)
   end
-  for i = 1, math.min(2, #self.stats) do
+  local statsTop = descTop + #lines * 16 + 10
+  local _, statusY = self:metrics()
+  local statsBottom = y + statusY - 6
+  local rowH = 17
+  local rows = math.max(0, math.floor((statsBottom - statsTop) / rowH))
+  local capacity = rows * 2
+  local shown = math.min(capacity, #self.stats)
+  local colW = (sx - 32) * 0.5
+  for i = 1, shown do
     local stat = self.stats[i]
     local value = stat.getValue and stat.getValue() or stat.value
-    DrawEx.TextAlpha('Share', tostring(stat.label), 11, x + 16, y + 236 + (i - 1) * 17,
-      sx * 0.5 - 20, 14, 0.45, 0.68, 0.82, 0.90, 0, 0)
-    DrawEx.TextAlpha('Exo2Bold', tostring(value), 11, x + sx * 0.5, y + 236 + (i - 1) * 17,
-      sx * 0.5 - 16, 14, 0.72, 0.94, 1.0, 0.96, 1, 0)
+    local col = (i - 1) % 2
+    local row = math.floor((i - 1) / 2)
+    local cx = x + 16 + col * colW
+    local cy = statsTop + row * rowH
+    DrawEx.TextAlpha('Share', tostring(stat.label), 11, cx, cy,
+      colW * 0.45, 14, 0.45, 0.68, 0.82, 0.90, 0, 0)
+    DrawEx.TextAlpha('Exo2Bold', tostring(value), 11, cx + colW * 0.45, cy,
+      colW * 0.55 - 4, 14, 0.72, 0.94, 1.0, 0.96, 1, 0)
+  end
+  if #self.stats > shown then
+    DrawEx.TextAlpha('Share', string.format('+%d more', #self.stats - shown), 10,
+      x + 16, statsTop + math.floor((shown + 1) / 2) * rowH, sx - 32, 14,
+      0.45, 0.68, 0.82, 0.80, 0, 0)
   end
   if self.status ~= '' then
-    DrawEx.TextAlpha('Share', self.status, 11, x + 16, y + 274, sx - 32, 16,
+    DrawEx.TextAlpha('Share', self.status, 11, x + 16, y + statusY, sx - 32, 16,
       0.40, 0.95, 0.62, 0.95, 0, 0)
   end
 end

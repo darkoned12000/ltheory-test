@@ -1581,6 +1581,13 @@ function NodeGraph:onHoloAction (action, node)
   elseif self.commands then
     local ok, message = self.commands:execute(action, node)
     self._holoActionMessage = message
+    if self.holoInfoPanel then
+      -- The provider reads live state, so re-read the selected node: after a
+      -- purchase, repair or cargo move the card must show the new numbers,
+      -- not the ones it captured when the node was first selected.
+      self.holoInfoPanel:refreshSubject()
+      self.holoInfoPanel:setStatus(tostring(message or (ok and 'Done.' or 'Action failed.')))
+    end
     return ok, message
   end
   return false, 'Action unavailable.'
@@ -1597,6 +1604,17 @@ end
 
 function NodeGraph:onInput (state)
   local dt = math.max(1e-6, state.dt)
+
+  -- HOVER IS VIEW STATE, not an action: track it even while a child widget
+  -- owns the keyboard. The renderer reads hoveredId for hot beams, label
+  -- priority and tooltips; the live views never assigned it before.
+  if self.visualMode == 'holo' and self.holoView then
+    local mp = Input.GetMousePosition()
+    local hit = self:nodeAt(mp.x, mp.y)
+    self.holoHoveredId = hit and hit.id or nil
+  else
+    self.holoHoveredId = nil
+  end
 
   -- View-level shortcuts first: filters and layout are not panel actions, so
   -- they keep working even while the info panel has focus.
@@ -1646,9 +1664,6 @@ function NodeGraph:onInput (state)
 
   if Input.GetPressed(Button.Keyboard.Return) and self.focus then
     self:tryDrill(self.nodes[self.focus])
-  end
-  if Input.GetPressed(Button.Keyboard.Backtick) then
-    self:drillOut()
   end
   if Input.GetPressed(Button.Keyboard.Backtick) then
     self:drillOut()

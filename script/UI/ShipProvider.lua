@@ -12,6 +12,7 @@ local ShipEquipment = require('Game.ShipEquipment')
 local TargetInfo = require('Game.TargetInfo')
 local Cargo = require('Game.Cargo')
 local Wallet = require('Game.ProgressionWallet')
+local NodeActions = require('UI.NodeActions')
 local NodeGraphUtil = require('UI.NodeGraphUtil')
 require('Game.Content')
 local Item = require('Game.Item')
@@ -139,9 +140,10 @@ local function socketPoint (socket)
   return tonumber(p.x) or 0, tonumber(p.z) or 0, tonumber(p.y) or 0
 end
 
-function Provider.Create (player)
+function Provider.Create (player, commands)
   local P = {
     player = player,
+    commands = commands,
     _units = {},
     contexts = {},
   }
@@ -436,6 +438,46 @@ function Provider.Create (player)
     end
     add('item:kind', 'Classification', KIND_LABEL[kind] or kind,
       'Commodity tier used by the market and the filters.')
+
+    -- Transactions: transfer to the station you are docked at, or jettison.
+    -- Both go through the router, so the confirmation and the final check
+    -- live there; these nodes only carry the intent and the quantity.
+    local station = ship and ship.getParent and ship:getParent() or nil
+    if station and not (station.hasInventory and station:hasInventory()) then
+      station = nil
+    end
+    if count > 0 then
+      local list = NodeActions.quantities(count)
+      for i = 1, #list do
+        local n = list[i]
+        if station then
+          local transfer = NodeActions.make(P.commands, station, {
+            id = 'transfer', label = 'Transfer ' .. n, item = item, count = n,
+            confirmLabel = 'Transfer ' .. n .. ' x ' .. item:getName(),
+          })
+          out[#out + 1] = {
+            id = 'cargo:transfer:' .. n, interactionTarget = station,
+            cat = 'item', major = true, label = 'Transfer ' .. n, x = 0, y = 0, r = 11,
+            color = ITEM_COLOR, actions = { transfer },
+            info = { title = 'Transfer ' .. n, subtitle = item:getName(),
+              description = 'Move units from the ship hold to the docked station.',
+              stats = { { label = 'Units', value = tostring(n) } } },
+          }
+        end
+        local jettison = NodeActions.make(P.commands, ship, {
+          id = 'jettison', label = 'Jettison ' .. n, item = item, count = n,
+          dangerous = true, confirmLabel = 'Jettison ' .. n .. ' x ' .. item:getName(),
+        })
+        out[#out + 1] = {
+          id = 'cargo:jettison:' .. n, interactionTarget = ship,
+          cat = 'item', major = true, label = 'Jettison ' .. n, x = 0, y = 0, r = 11,
+          color = RED, actions = { jettison },
+          info = { title = 'Jettison ' .. n, subtitle = item:getName(),
+            description = 'Drop units out of the hold. This cannot be undone.',
+            stats = { { label = 'Units', value = tostring(n) } } },
+        }
+      end
+    end
     return out
   end
 

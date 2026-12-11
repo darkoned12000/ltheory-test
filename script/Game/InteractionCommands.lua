@@ -25,6 +25,23 @@ local function navigationAction (action)
     or name:sub(1, 8) == 'TravelTo'
 end
 
+-- Would running this action commit something the player should see twice?
+-- Destructive actions always ask; spending above the configured threshold
+-- asks too. The provider uses this to attach a confirm submenu, and execute
+-- checks it again (the submenu's confirm entry carries confirmed = true).
+function Commands:needsConfirm (action)
+  if not action or action.confirmed then return false end
+  if action.dangerous then return true end
+  local cost = action.cost
+  if type(cost) == 'function' then
+    local ok, value = pcall(cost)
+    cost = ok and value or 0
+  end
+  cost = tonumber(cost) or 0
+  local threshold = (Config and Config.game and tonumber(Config.game.confirmCost)) or 1000
+  return cost >= threshold
+end
+
 function Commands.Create (app)
   return setmetatable({ app = app }, Commands)
 end
@@ -139,11 +156,66 @@ function Commands:validate (action, node)
     if not target or not target.hasMarket or not target:hasMarket() then
       return false, 'Target has no market.'
     end
+    if id ~= 'trade' then
+      if not action.item then return false, 'No item.' end
+      if (tonumber(action.count) or 1) <= 0 then return false, 'No quantity.' end
+    end
     local ok, why = self:range(target, DOCK_RANGE)
     if not ok then return false, why end
     if not ship.getParent or ship:getParent() ~= target then return false, 'Dock to trade.' end
     local market = target:getMarket()
     if not market or not market:isOpen() then return false, 'The market is closed.' end
+    return true
+  elseif id == 'repair' then
+    local Progression = require('Game.NpcProgression')
+    local Wallet = require('Game.ProgressionWallet')
+    if not target or not target.hasDockable or not target:hasDockable() then
+      return false, 'Target cannot dock ships.'
+    end
+    if not ship.getParent or ship:getParent() ~= target then return false, 'Dock to repair.' end
+    local cost = Progression.RepairCost(ship)
+    if cost <= 0 then return false, 'Nothing to repair.' end
+    if not Wallet.Has(ship, cost) then return false, 'Insufficient credits.' end
+    return true
+  elseif id == 'refit' then
+    local Progression = require('Game.NpcProgression')
+    local ShipEquipment = require('Game.ShipEquipment')
+    local SocketType = require('Game.SocketKind')
+    local Wallet = require('Game.ProgressionWallet')
+    if not target or not target.shipyard then return false, 'This dock has no shipyard.' end
+    if not target.hasDockable or not target:hasDockable() then
+      return false, 'Target cannot dock ships.'
+    end
+    if not ship.getParent or ship:getParent() ~= target then return false, 'Dock to refit.' end
+    local moduleType = action.moduleType or SocketType.Turret
+    local equipmentId = action.equipment or Progression.NextEquipment(ship, moduleType)
+    local def = ShipEquipment.Get(equipmentId)
+    if not def then return false, 'No further module upgrade is available.' end
+    local cost = Progression.RefitCost(ship, def.type, nil, equipmentId)
+    if not Wallet.Has(ship, cost) then return false, 'Insufficient credits.' end
+    return true
+  elseif id == 'transfer' or id:match('^transfer:') then
+    if not action.item then return false, 'No item.' end
+    local count = tonumber(action.count) or 1
+    if count <= 0 then return false, 'No quantity.' end
+    if not target or not target.addItem or not target.hasInventory
+       or not target:hasInventory() then
+      return false, 'Target cannot store cargo.'
+    end
+    if not ship.getParent or ship:getParent() ~= target then
+      return false, 'Dock to transfer cargo.'
+    end
+    if not ship.hasItem or not ship:hasItem(action.item, count) then
+      return false, 'Not enough cargo.'
+    end
+    return true
+  elseif id == 'jettison' or id:match('^jettison:') then
+    if not action.item then return false, 'No item.' end
+    local count = tonumber(action.count) or 1
+    if count <= 0 then return false, 'No quantity.' end
+    if not ship.hasItem or not ship:hasItem(action.item, count) then
+      return false, 'Not enough cargo.'
+    end
     return true
   elseif id == 'view_inputs' or id == 'view_outputs' then
     if not target or not target.hasFactory or not target:hasFactory() then
@@ -157,8 +229,23 @@ function Commands:validate (action, node)
 end
 
 function Commands:execute (action, node)
+  local ok, message = self:run(action, node)
+  -- The authoritative receipt: what actually happened, not what the badge
+  -- promised. The UI shows the message and refreshes from live state.
+  self.receipt = {
+    ok = ok and true or false,
+    message = tostring(message or ''),
+    action = action and action.id or nil,
+  }
+  return ok, message
+end
+
+function Commands:run (action, node)
   local valid, why = self:validate(action, node)
   if not valid then return false, why end
+  if self:needsConfirm(action) then
+    return false, string.format('Confirm %s.', action.label or action.id)
+  end
 
   local id = action.id
   local target = self:target(node)
@@ -205,15 +292,54 @@ function Commands:execute (action, node)
     if not prepared then return false, prepareWhy end
     ship:pushAction(require('Game.Actions.TravelTo')(target))
     return true, 'Jumpgate approach started.'
+  elseif id == 'repair' then
+    ship:pushAction(require('Game.Actions.Repair')(target))
+    return true, 'Repair started.'
+  elseif id == 'refit' then
+    local Progression = require('Game.NpcProgression')
+    local ShipEquipment = require('Game.ShipEquipment')
+    local SocketType = require('Game.SocketKind')
+    local moduleType = action.moduleType or SocketType.Turret
+    local equipmentId = action.equipment or Progression.NextEquipment(ship, moduleType)
+    local def = ShipEquipment.Get(equipmentId)
+    if not def then return false, 'No further module upgrade is available.' end
+    ship:pushAction(require('Game.Actions.Refit')(target, def.type, {
+      equipment = def.id, replace = true,
+    }))
+    return true, 'Refit started: ' .. def.name .. '.'
+  elseif id == 'transfer' or id:match('^transfer:') then
+    local count = math.min(tonumber(action.count) or 1, ship:getItemCount(action.item))
+    if count <= 0 then return false, 'Nothing to transfer.' end
+    if not ship:removeItem(action.item, count) then
+      return false, 'Cargo transfer failed.'
+    end
+    if not target:addItem(action.item, count) then
+      -- The station hold is full: put the cargo back, so a failed transfer
+      -- changes nothing.
+      ship:addItem(action.item, count)
+      return false, 'The station hold is full.'
+    end
+    return true, string.format('Transferred %d x %s.', count, action.item:getName())
+  elseif id == 'jettison' or id:match('^jettison:') then
+    local count = math.min(tonumber(action.count) or 1, ship:getItemCount(action.item))
+    if count <= 0 then return false, 'Nothing to jettison.' end
+    if not ship:removeItem(action.item, count) then
+      return false, 'Jettison failed.'
+    end
+    -- A space drop (a recoverable canister) is future work; the hold is the
+    -- authoritative record today.
+    return true, string.format('Jettisoned %d x %s.', count, action.item:getName())
   elseif id == 'trade' or id:match('^buy:') or id:match('^sell:') then
     local market = target:getMarket()
     if action.item then
       if id:match('^buy:') then
         local count, total = market:buy(ship, action.item, action.count or 1)
-        return count > 0, string.format('Bought %d units for %d credits.', count, total or 0)
+        if count <= 0 then return false, 'Buy failed: no stock, cargo space or credits.' end
+        return true, string.format('Bought %d units for %d credits.', count, total or 0)
       else
         local count, total = market:sell(ship, action.item, action.count or 1)
-        return count > 0, string.format('Sold %d units for %d credits.', count, total or 0)
+        if count <= 0 then return false, 'Sell failed: no demand or cargo.' end
+        return true, string.format('Sold %d units for %d credits.', count, total or 0)
       end
     end
     local screen = self.app and self.app.dockScreen

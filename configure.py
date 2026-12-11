@@ -184,6 +184,7 @@ def run_npc_tests():
                 os.path.join('tools', 'validate_view_profile.lua'),
                 os.path.join('tools', 'validate_ship_provider.lua'),
                 os.path.join('tools', 'validate_interaction_provider.lua'),
+                os.path.join('tools', 'validate_transactions.lua'),
                 os.path.join('tools', 'validate_holo_commands.lua'),
                 os.path.join('tools', 'validate_holo_info.lua'),
                 os.path.join('tools', 'validate_holo_demo.lua'),

@@ -13,7 +13,12 @@
 
 local Targeting = require('Game.Targeting')
 local TargetInfo = require('Game.TargetInfo')
+local NodeActions = require('UI.NodeActions')
 local NodeGraphUtil = require('UI.NodeGraphUtil')
+local Progression = require('Game.NpcProgression')
+local ShipEquipment = require('Game.ShipEquipment')
+local SocketType = require('Game.SocketKind')
+local Wallet = require('Game.ProgressionWallet')
 
 local Provider = {}
 
@@ -42,6 +47,24 @@ local function clamp (v, lo, hi) return math.max(lo, math.min(hi, v)) end
 local function fmt (n, pattern)
   return string.format(pattern or '%.0f', tonumber(n) or 0)
 end
+
+local function money (n)
+  n = math.floor(tonumber(n) or 0)
+  local sign = n < 0 and '-' or ''
+  local digits = tostring(math.abs(n))
+  local groups = {}
+  while #digits > 3 do
+    groups[#groups + 1] = digits:sub(-3)
+    digits = digits:sub(1, -4)
+  end
+  groups[#groups + 1] = digits
+  local out = {}
+  for i = #groups, 1, -1 do out[#out + 1] = groups[i] end
+  return sign .. table.concat(out, ',')
+end
+
+-- 1 / 10 / half / all, de-duplicated and capped at `maximum`.
+local quantities = NodeActions.quantities
 
 local function nameOf (e)
   if not e then return 'No target' end
@@ -137,6 +160,21 @@ function Provider.Create (player, commands)
     return ctx
   end
 
+  function P.tradeItemContext (item)
+    local name = tostring(item and item.getName and item:getName() or item)
+    local id = 'interact:trade:item:' .. name
+    local ctx = P.contexts[id]
+    if not ctx then
+      ctx = {
+        id = id, label = name, layout = 'rectilinear',
+        isInteractionContext = true, tradeItem = item,
+        hasChildren = function () return true end,
+      }
+      P.contexts[id] = ctx
+    end
+    return ctx
+  end
+
   -- Which capabilities this target actually has. The provider decides what
   -- exists; the router still verifies each action against the live API.
   function P.capabilities (t)
@@ -166,23 +204,16 @@ function Provider.Create (player, commands)
     }
   end
 
-  -- An action node: one intent, validated once for the badge and again by
-  -- the router when it runs (the badge is advisory only).
+  -- One intent descriptor, validated once for the badge and again by the
+  -- router when it runs (the badge is advisory only). NodeActions owns the
+  -- confirm-submenu rule; the router re-checks it too.
+  function P.makeAction (target, spec)
+    return NodeActions.make(P.commands, target, spec)
+  end
+
   function P.actionUnit (out, target, spec)
-    local action = {
-      id = spec.id, label = spec.label,
-      item = spec.item, count = spec.count,
-    }
-    local ok, why
-    if spec.unavailable then
-      ok, why = false, spec.unavailable
-    elseif P.commands then
-      ok, why = P.commands:validate(action, { interactionTarget = target })
-    else
-      ok = true
-    end
-    action.enabled = ok
-    action.reason = why
+    local action = P.makeAction(target, spec)
+    local ok, why = action.enabled, action.reason
     out[#out + 1] = {
       id = spec.nodeId or ('action:' .. spec.id),
       interactionTarget = target,
@@ -321,6 +352,51 @@ function Provider.Create (player, commands)
     return out
   end
 
+  local function quoteFor (market, item)
+    if not (market and market.quotes) then return nil end
+    local ok, quotes = pcall(market.quotes, market)
+    if not ok then return nil end
+    for i = 1, #quotes do
+      if quotes[i].item == item then return quotes[i] end
+    end
+    return nil
+  end
+
+  local function maxBuy (ship, item, market, quote)
+    local supply = quote and quote.askCount or 0
+    if market and market.depth then
+      local ok, depth = pcall(market.depth, market, item)
+      if ok and depth then supply = depth.supply or supply end
+    end
+    local ask = quote and quote.ask or 0
+    local balance = ship and Wallet.Balance(ship) or 0
+    local byCredits = ask > 0 and math.floor(balance / ask) or 0
+    local byCargo = math.huge
+    if ship and ship.hasInventory and ship:hasInventory() then
+      byCargo = math.floor(ship:getInventoryFree() / math.max(1e-9, item:getMass()))
+    end
+    return math.max(0, math.min(supply or 0, byCredits, byCargo))
+  end
+
+  local function maxSell (ship, item, market, quote)
+    local demand = quote and quote.bidCount or 0
+    if market and market.depth then
+      local ok, depth = pcall(market.depth, market, item)
+      if ok and depth then demand = depth.demand or demand end
+    end
+    local held = ship and ship.getItemCount and ship:getItemCount(item) or 0
+    return math.max(0, math.min(demand or 0, held))
+  end
+
+  local function priceFor (market, item, count, buying, quote)
+    if market and market.priceFor then
+      local ok, total = pcall(market.priceFor, market, item, count, buying)
+      if ok and total and total > 0 then return total end
+    end
+    local unit = quote and (buying and quote.ask or quote.bid) or 0
+    return (unit or 0) * count
+  end
+
   function P.tradeUnits (target, out)
     if target.hasMarket and target:hasMarket() then
       P.actionUnit(out, target, {
@@ -334,21 +410,25 @@ function Provider.Create (player, commands)
         local quote = quotes[i]
         local item = quote.item
         local name = item and item.getName and item:getName() or tostring(item)
-        local stats = {
-          { label = 'Bid', value = quote.bid and fmt(quote.bid) or '--' },
-          { label = 'Ask', value = quote.ask and fmt(quote.ask) or '--' },
-          { label = 'Depth', value = fmt(quote.bidCount) .. ' / ' .. fmt(quote.askCount) },
+        local ctx = P.tradeItemContext(item)
+        out[#out + 1] = {
+          id = 'trade:item:' .. name, contextId = ctx.id, interactionTarget = target,
+          cat = 'trade', major = true, drillable = true, label = name,
+          x = 0, y = 0, r = 13,
+          info = { title = name, subtitle = 'Market quote',
+            description = 'Drill for buy/sell quantities. Quick actions trade one unit.',
+            stats = {
+              { label = 'Bid', value = quote.bid and fmt(quote.bid) or '--' },
+              { label = 'Ask', value = quote.ask and fmt(quote.ask) or '--' },
+              { label = 'Depth', value = fmt(quote.bidCount) .. ' / ' .. fmt(quote.askCount) },
+            } },
+          actions = {
+            P.makeAction(target, { id = 'buy:' .. name, label = 'Buy 1',
+              item = item, count = 1, cost = quote.ask }),
+            P.makeAction(target, { id = 'sell:' .. name, label = 'Sell 1',
+              item = item, count = 1 }),
+          },
         }
-        P.actionUnit(out, target, {
-          id = 'buy:' .. name, nodeId = 'trade:buy:' .. name,
-          label = 'Buy ' .. name, item = item, count = 1, cat = 'trade',
-          stats = stats, subtitle = 'One unit at the best ask',
-        })
-        P.actionUnit(out, target, {
-          id = 'sell:' .. name, nodeId = 'trade:sell:' .. name,
-          label = 'Sell ' .. name, item = item, count = 1, cat = 'trade',
-          stats = stats, subtitle = 'One unit at the best bid',
-        })
       end
     end
     if target.hasFactory and target:hasFactory() then
@@ -366,14 +446,86 @@ function Provider.Create (player, commands)
     return out
   end
 
+  function P.tradeItemUnits (target, item, out)
+    local ship = P.ship()
+    local market = target.getMarket and target:getMarket()
+    local quote = quoteFor(market, item)
+    local name = item:getName()
+    local buyMax = maxBuy(ship, item, market, quote)
+    local sellMax = maxSell(ship, item, market, quote)
+    infoUnit(out, 'trade:book', 'trade', 'Book',
+      fmt(quote and quote.bid) .. ' / ' .. fmt(quote and quote.ask),
+      'Best bid / best ask. Bid is the price you sell at, ask the price you buy at.')
+    local function addTrades (buying, maximum)
+      local list = quantities(maximum)
+      for i = 1, #list do
+        local n = list[i]
+        local cost = buying and priceFor(market, item, n, true, quote) or nil
+        local proceeds = not buying and priceFor(market, item, n, false, quote) or nil
+        local label = (buying and 'Buy ' or 'Sell ') .. n
+          .. (cost and cost > 0 and (' (' .. money(cost) .. ' cr)')
+            or proceeds and proceeds > 0 and (' (+' .. money(proceeds) .. ' cr)') or '')
+        P.actionUnit(out, target, {
+          id = (buying and 'buy:' or 'sell:') .. name,
+          nodeId = (buying and 'trade:buy:' or 'trade:sell:') .. n,
+          label = label, item = item, count = n,
+          cost = buying and cost or nil, cat = 'trade',
+          confirmLabel = (buying and 'Buy ' or 'Sell ') .. n .. ' ' .. name,
+          description = buying and 'Purchase at the market ask.'
+            or 'Sell into the market bid.',
+        })
+      end
+      if #list == 0 then
+        infoUnit(out, buying and 'trade:nobuy' or 'trade:nosell', 'trade',
+          buying and 'No buy capacity' or 'No sell capacity', '0',
+          buying and 'No stock, cargo space or credits.'
+            or 'No demand or cargo held.')
+      end
+    end
+    addTrades(true, buyMax)
+    addTrades(false, sellMax)
+    return out
+  end
+
   function P.servicesUnits (target, out)
+    local ship = P.ship()
     if target.hasDockable and target:hasDockable() then
-      infoUnit(out, 'service:repair', 'service', 'Repair',
-        'Docking service', 'Hull repair arrives with the transactions phase.',
-        GROUP_COLOR.services)
-      infoUnit(out, 'service:refit', 'service', 'Refit',
-        'Docking service', 'Refit and upgrades arrive with the transactions phase.',
-        GROUP_COLOR.services)
+      if ship then
+        local okCost, repairCost = pcall(Progression.RepairCost, ship)
+        if okCost and repairCost and repairCost > 0 then
+          P.actionUnit(out, target, {
+            id = 'repair', nodeId = 'service:repair', label = 'Repair Hull',
+            cat = 'service', color = GROUP_COLOR.services, cost = repairCost,
+            confirmLabel = 'Repair Hull',
+            description = 'Dock and repair hull and shields; charged at the berth.',
+            stats = { { label = 'Cost', value = money(repairCost) .. ' cr' } },
+          })
+        else
+          infoUnit(out, 'service:repair', 'service', 'Repair',
+            'No damage', 'Hull and shields are already at full strength.',
+            GROUP_COLOR.services)
+        end
+        local function upgrade (moduleType)
+          local equipmentId = Progression.NextEquipment(ship, moduleType)
+          local def = ShipEquipment.Get(equipmentId)
+          if not def then return end
+          local ok, cost = pcall(Progression.RefitCost, ship, moduleType, nil, equipmentId)
+          P.actionUnit(out, target, {
+            id = 'refit', nodeId = 'service:refit:' .. tostring(moduleType),
+            label = 'Upgrade to ' .. def.name, cat = 'service',
+            color = GROUP_COLOR.services, cost = ok and cost or 0,
+            moduleType = moduleType, equipment = equipmentId,
+            confirmLabel = 'Upgrade to ' .. def.name,
+            description = 'Replaces the lowest-tier module with this one.',
+            stats = { { label = 'Cost', value = money(ok and cost or 0) .. ' cr' } },
+          })
+        end
+        upgrade(SocketType.Turret)
+        upgrade(SocketType.Thruster)
+      else
+        infoUnit(out, 'service:repair', 'service', 'Repair',
+          'No ship', 'No controlling ship to service.', GROUP_COLOR.services)
+      end
     end
     if target.hasFactory and target:hasFactory() then
       infoUnit(out, 'service:production', 'service', 'Production',
@@ -488,6 +640,7 @@ function Provider.Create (player, commands)
     end
 
     if not target then return out end
+    if ctx.tradeItem then return P.tradeItemUnits(target, ctx.tradeItem, out) end
     if ctx.group == 'identity' then return P.identityUnits(target, out) end
     if ctx.group == 'status' then return P.statusUnits(target, out) end
     if ctx.group == 'systems' then return P.systemsUnits(target, out) end

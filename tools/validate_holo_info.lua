@@ -124,11 +124,11 @@ check('submenu back restores the parent action list',
 
 panel:onLayoutPos(0, 0, 1280, 800)
 check('panel anchors in the upper-right with a viewport margin',
-  panel.x == 940 and panel.y == 20 and panel.sx == 320 and panel.sy == 430,
+  panel.x == 900 and panel.y == 20 and panel.sx == 360 and panel.sy == 540,
   string.format('%.0f,%.0f %.0fx%.0f', panel.x, panel.y, panel.sx, panel.sy))
 panel:onLayoutPosChildren()
 check('action menu stays at the bottom and close stays top-right',
-  panel.actionButtons[1].y == 318 and panel.closeButton.x == 286
+  panel.actionButtons[1].y == 428 and panel.closeButton.x == 326
     and panel.closeButton.y == 8,
   string.format('action y %.0f, close %.0f,%.0f', panel.actionButtons[1].y,
     panel.closeButton.x, panel.closeButton.y))
@@ -165,6 +165,31 @@ for i = 1, #texts do
 end
 check('numeric info-panel fields are normalized to strings',
   numericTitle and numericSubtitle and numericStat)
+
+texts = {}
+local rich = { id = 'rich', label = 'Rich',
+  info = { title = 'Rich Subject', subtitle = 'Many fields', preview = 'station',
+    description = 'A deliberately long description that has to wrap across the whole '
+      .. 'available width of the card so the statistics block is pushed down and '
+      .. 'the overflow path is exercised by this test subject as well.',
+    stats = {} },
+  actions = {} }
+for i = 1, 14 do rich.info.stats[i] = { label = 'Stat' .. i, value = tostring(i) } end
+for i = 1, 8 do rich.actions[i] = { id = 'a' .. i, label = 'Action' .. i } end
+panel:setSubject(rich)
+panel:onLayoutPosChildren()
+panel:onDraw(nil, nil)
+local statDraws, overflowText = 0, false
+for i = 1, #texts do
+  local text = tostring(texts[i][2])
+  if text:match('^Stat%d+$') then statDraws = statDraws + 1 end
+  if text:find('more', 1, true) then overflowText = true end
+end
+check('a rich subject fills the card with as many stats as fit',
+  statDraws == 6, tostring(statDraws))
+check('stat and action overflow are reported instead of silently dropped',
+  overflowText and #panel.actionButtons == 6 and panel.status:find('more', 1, true) ~= nil,
+  panel.status)
 
 panel:close()
 check('close hides the panel, resets submenus, and notifies the owner',
