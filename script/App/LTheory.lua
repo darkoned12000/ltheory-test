@@ -2327,6 +2327,15 @@ function LTheory:updateHoloLiveTest (dt)
     end
     local ship = self.player and self.player:getControlling()
     local current = ship and ship.getCurrentAction and ship:getCurrentAction()
+    -- Every seeded node must be safe to select. Bodyless objects (regions,
+    -- gates) used to reach rigid-body accessors through info enrichment.
+    for id in pairs(self.nodeGraph.nodes) do
+      self.nodeGraph.focus = id
+      local okSelect = pcall(function () self.nodeGraph:refreshHoloInfo() end)
+      if not okSelect then
+        fail('selecting node ' .. tostring(id) .. ' crashed the info panel') return
+      end
+    end
     printf('[HOLOLIVE] PASS: live data seeded -- %d nodes, asteroid dot field (%d dots), spatial context/hub (action %s)',
       count, #state.fieldState.points, current and current.getName and current:getName() or 'idle')
     self.__holoCaptureRequested = true
@@ -2343,7 +2352,13 @@ function LTheory:updateHoloLiveTest (dt)
       or self.nodeGraph.holoInfoPanel.subject.entity ~= selected.entity then
       fail('live selection did not open the real info panel') return
     end
-    printf('[HOLOLIVE] PASS: live station selection opened real info/actions')
+    local HoloPreview = require('UI.HoloPreview')
+    local previewLines = HoloPreview.BuildLines(selected.entity)
+    if not previewLines or #previewLines == 0 then
+      fail('station preview produced no vector lines') return
+    end
+    printf('[HOLOLIVE] PASS: live station selection opened real info/actions (%d preview lines)',
+      math.floor(#previewLines / 4))
     self.__holoCaptureRequested = true
   elseif self.__holoLiveStage == 3 and t >= 5.0 then
     self.__holoLiveStage = 4

@@ -128,9 +128,7 @@ function GraphProvider.system (opts)
   -- "Wormhole" side by side.) So the sectors are nodes here too, and the
   -- gates are links -- not a separate map with its own camera.
   function P.galaxyChildren (sectors, currentIndex)
-    local out = P._units
-    if not out then out = {}; P._units = out end
-    for i = #out, 1, -1 do out[i] = nil end
+    local out = {}
     local current = sectors and sectors[(currentIndex or 0) + 1] or sectors and sectors[1]
     local cx = current and current.center.x or 0
     local cy = current and (current.center.y or 0) or 0
@@ -206,9 +204,7 @@ function GraphProvider.system (opts)
   end
 
   function P.sectorChildren (ctx)
-    local out = P._units
-    if not out then out = {}; P._units = out end
-    for i = #out, 1, -1 do out[i] = nil end
+    local out = {}
     local sec = ctx.sector
     local regions = sectorRegions(sec) or {}
     local radius = math.max(1, sec.radius or 60000)
@@ -251,9 +247,7 @@ function GraphProvider.system (opts)
   end
 
   function P.children (ctx, isRoot)
-    local out = P._units
-    if not out then out = {}; P._units = out end
-    for i = #out, 1, -1 do out[i] = nil end
+    local out = {}
     if ctx.isSectorContext then return P.sectorChildren(ctx) end
     local ctxIsZone = (not isRoot) and ctx.name ~= nil
     local memberOfZone = P._memberOfZone

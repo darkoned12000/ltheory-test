@@ -241,6 +241,18 @@ function NodeGraph:seedFromSystem ()
     end
   end
   if self.focus and not self.nodes[self.focus] then self.focus = nil end
+
+  -- A drill with no seed at all (an entity-less context whose members are
+  -- gone) is the blank screen too: step back rather than showing nothing.
+  if not self._fitted and self.visualMode == 'holo' and #self.stack > 0
+    and next(self.nodes) == nil then
+    self:drillOut()
+    if self.holoInfoPanel then
+      self.holoInfoPanel:setStatus('Nothing to explore there.')
+    end
+    return
+  end
+
   -- First non-empty seed fits the sector to the viewport (needs layout done).
   if not self._fitted and next(self.nodes) ~= nil then
     local _, _, sx, sy = self:getRectGlobal()
@@ -263,6 +275,21 @@ function NodeGraph:seedFromSystem ()
         if not self.focus and self.focusEntity ~= nil then
           for _, n in pairs(self.nodes) do
             if n.entity == self.focusEntity then self.focus = n.id; break end
+          end
+        end
+        -- A drill that seeds nothing but its own context is a blank screen:
+        -- step back out rather than leaving the player staring at one ring.
+        if #self.stack > 0 then
+          local others = 0
+          for _, n in pairs(self.nodes) do
+            if not n.isContext then others = others + 1 end
+          end
+          if others == 0 then
+            self:drillOut()
+            if self.holoInfoPanel then
+              self.holoInfoPanel:setStatus('Nothing to explore there.')
+            end
+            return
           end
         end
         self:seedEdges()
@@ -916,6 +943,9 @@ end
 
 -- Nearest drawn edge to the cursor within `maxDist` px (for the hover readout).
 function NodeGraph:edgeAt (mx, my, maxDist)
+  if self.visualMode == 'holo' and self.holoView then
+    return self.holoView:edgeAt(self, mx, my, maxDist)
+  end
   local best, bestD = nil, maxDist or 8
   for i = 1, #self.edges do
     local e = self.edges[i]
@@ -1612,8 +1642,12 @@ function NodeGraph:onInput (state)
     local mp = Input.GetMousePosition()
     local hit = self:nodeAt(mp.x, mp.y)
     self.holoHoveredId = hit and hit.id or nil
+    -- A node wins over the edge under it; otherwise describe the topology
+    -- the cursor is on (the classic map has had this readout for a while).
+    self.holoHoveredEdge = (not hit) and self:edgeAt(mp.x, mp.y, 9) or nil
   else
     self.holoHoveredId = nil
+    self.holoHoveredEdge = nil
   end
 
   -- View-level shortcuts first: filters and layout are not panel actions, so

@@ -82,6 +82,17 @@ local ship = { getPos = function () return { x = 0, y = 0, z = 0 } end,
 local gapOk, gap = pcall(function () return Targeting.SurfaceGap(gate, ship) end)
 check('wormhole surface gap supports bodyless geometry', gapOk and gap == 0)
 
+-- A bodyless object may override getPos (a zone does) without overriding
+-- getRadius (which asserts a rigid body). Reading it must never crash.
+local bare = { getPos = function () return { x = 50, y = 0, z = 0 } end,
+  getRadius = function () error('RigidBody accessor on a bodyless entity') end }
+local bareOk, bareGap = pcall(function () return Targeting.SurfaceGap(bare, ship) end)
+check('bodyless entity without a radius override does not crash',
+  bareOk and bareGap ~= nil, bareGap)
+local radiusOk, bareRadius = pcall(function () return Targeting.Radius(bare) end)
+check('radius falls back to zero for a bodyless entity',
+  radiusOk and bareRadius == 0, bareRadius)
+
 local playerShip = {
   getPos = function () return { x = 0, y = 0, z = 0 } end,
   getRadius = function () return 10 end,

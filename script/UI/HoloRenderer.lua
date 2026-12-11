@@ -33,6 +33,8 @@ local MAX_ACTIVE_BEAMS = 8
 -- stubs Cache to shaders only), cached per text+size: the label box must hug
 -- the words, or a left/right fallback reads as detached from its node.
 local textWidths = {}
+local textWidthCount = 0
+local TEXT_WIDTH_CACHE_MAX = 512
 local function measureText (text, size)
   local key = size .. '|' .. text
   local cached = textWidths[key]
@@ -44,7 +46,13 @@ local function measureText (text, size)
     if ok and bound and bound.z then w = bound.z end
   end
   w = w or (#text * size * 0.55)
+  -- Labels are dynamic (counts, ETA, names); an unbounded cache would grow
+  -- for the whole session. Clearing wholesale is cheap and good enough.
+  if textWidthCount >= TEXT_WIDTH_CACHE_MAX then
+    textWidths, textWidthCount = {}, 0
+  end
   textWidths[key] = w
+  textWidthCount = textWidthCount + 1
   return w
 end
 
@@ -636,6 +644,27 @@ function Renderer:draw (graph, focus, active)
       DrawEx.TextAlpha('Share', graph.editError, fontSize(13, fontScale),
         x + 12, y + 66, w - 24, 18,
         1.0, 0.45, 0.48, 1.0, 0, 0)
+    end
+  end
+
+  if graph.hoveredEdge then
+    local e = graph.hoveredEdge
+    local a, b = byId[e.a], byId[e.b]
+    if a and b and a._sx and b._sx then
+      local labelA = tostring((a.data and (a.data.label or a.data.id)) or a.id)
+      local labelB = tostring((b.data and (b.data.label or b.data.id)) or b.id)
+      local text = tostring(e.kind or 'link') .. '  ' .. labelA .. ' -> ' .. labelB
+      local w = math.min(vsx - 16, #text * 7 + 20)
+      local mx, my = (a._sx + b._sx) * 0.5, (a._sy + b._sy) * 0.5
+      local tx = math.max(vx + 8, math.min(mx - w * 0.5, vx + vsx - w - 8))
+      local ty = math.max(vy + 8, math.min(my - 26, vy + vsy - 30))
+      DrawEx.Panel(tx, ty, w, 22, { r = 0.02, g = 0.04, b = 0.08, a = 0.94 }, 0.94)
+      DrawEx.Line(tx, ty, tx + w, ty, CYAN)
+      DrawEx.Line(tx + w, ty, tx + w, ty + 22, CYAN)
+      DrawEx.Line(tx + w, ty + 22, tx, ty + 22, CYAN)
+      DrawEx.Line(tx, ty + 22, tx, ty, CYAN)
+      DrawEx.TextAlpha('Share', text, 12, tx + 8, ty + 3, w - 16, 16,
+        0.80, 0.95, 1.0, 0.95, 0, 0)
     end
   end
 

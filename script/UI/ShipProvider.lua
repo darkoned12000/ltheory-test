@@ -120,11 +120,6 @@ local function fmt (n, pattern)
   return string.format(pattern or '%.0f', tonumber(n) or 0)
 end
 
-local function clear (out)
-  for i = #out, 1, -1 do out[i] = nil end
-  return out
-end
-
 local function sortIds (nodes)
   local ids = {}
   for id in pairs(nodes or {}) do ids[#ids + 1] = id end
@@ -144,7 +139,6 @@ function Provider.Create (player, commands)
   local P = {
     player = player,
     commands = commands,
-    _units = {},
     contexts = {},
   }
   P.root = context('ship:root', 'Ship', 'radial')
@@ -652,7 +646,7 @@ function Provider.Create (player, commands)
   end
 
   function P.children (ctx, isRoot)
-    local out = clear(P._units)
+    local out = {}
     local ship = P.ship()
     if ctx == P.root then
       out[1] = {

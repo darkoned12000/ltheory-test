@@ -136,6 +136,41 @@ function View:getLayoutPosition (id)
   return { x = p.x, y = p.y, z = p.z }
 end
 
+local function segDist (px, py, ax, ay, bx, by)
+  local dx, dy = bx - ax, by - ay
+  local len2 = dx * dx + dy * dy
+  local t = 0
+  if len2 > 1e-6 then
+    t = ((px - ax) * dx + (py - ay) * dy) / len2
+    if t < 0 then t = 0 elseif t > 1 then t = 1 end
+  end
+  local qx, qy = ax + dx * t, ay + dy * t
+  return math.sqrt((px - qx) ^ 2 + (py - qy) ^ 2)
+end
+
+-- Nearest projected edge to the cursor, for the Holo hover readout. The
+-- classic map has had this for a while; the Holo views had no edge hover.
+function View:edgeAt (owner, mx, my, maxDist)
+  local best, bestD = nil, maxDist or 9
+  local edges = owner and owner.edges or {}
+  local vis = self.visById or {}
+  for i = 1, #edges do
+    local e = edges[i]
+    local a, b = vis[e.a], vis[e.b]
+    if a and b and a._sx and b._sx and e.kind ~= 'mine' then
+      local na = owner.nodes and owner.nodes[e.a]
+      local nb = owner.nodes and owner.nodes[e.b]
+      local hidden = owner.isHidden
+        and ((na and owner:isHidden(na)) or (nb and owner:isHidden(nb)))
+      if not hidden then
+        local d = segDist(mx, my, a._sx, a._sy, b._sx, b._sy)
+        if d < bestD then best, bestD = e, d end
+      end
+    end
+  end
+  return best
+end
+
 function View:update (owner, dt)
   local vx, vy, vsx, vsy = owner:getRectGlobal()
   local cam = self:camera(owner)
@@ -461,6 +496,12 @@ function View:update (owner, dt)
     end
   end
 
+  local visById = {}
+  for i = 1, #activeNodes do visById[activeNodes[i].id] = activeNodes[i] end
+  if hub then visById.__hub = hub end
+  if parent then visById.__parent = parent end
+  self.visById = visById
+
   self.state = {
     getRectGlobal = function () return owner:getRectGlobal() end,
     cam = cam, context = owner.context, contextLabel = self.profile:contextLabel(owner), stack = owner.stack,
@@ -472,7 +513,8 @@ function View:update (owner, dt)
     allowHubSpokes = not owner.galaxyLevel and #edges == 0,
     fieldState = { points = fieldPoints, clusters = {},
       pointAlpha = self.field and 1 or 0, clusterAlpha = 0 },
-    hoveredId = owner.holoHoveredId, selectedId = owner.focus,
+    hoveredId = owner.holoHoveredId, hoveredEdge = owner.holoHoveredEdge,
+    selectedId = owner.focus,
     infoPanelOpen = owner.infoPanelOpen, mock = false,
   }
   return self.state
@@ -491,11 +533,28 @@ end
 
 function View:nodeAt (owner, mx, my)
   if not self.state then return nil end
+  local vx, vy, vsx, vsy = owner:getRectGlobal()
   local best, bestDist = nil, math.huge
   local function consider (vis, minRadius)
     if not vis or not vis._sx then return end
+    local sx, sy = vis._sx, vis._sy
+    -- Off-screen nodes draw as chevrons on the frame edge; hit-test the
+    -- chevron, not the invisible real position, so the indicator is usable.
+    if sx < vx or sx > vx + vsx or sy < vy or sy > vy + vsy then
+      local cx, cy = vx + vsx * 0.5, vy + vsy * 0.5
+      local dx, dy = sx - cx, sy - cy
+      local d = math.sqrt(dx * dx + dy * dy)
+      if d < 1e-6 then return end
+      local ux, uy = dx / d, dy / d
+      local margin = 28
+      local hw = math.max(1, vsx * 0.5 - margin)
+      local hh = math.max(1, vsy * 0.5 - margin)
+      local t = math.min(hw / math.max(1e-6, math.abs(ux)),
+        hh / math.max(1e-6, math.abs(uy)))
+      sx, sy = cx + ux * t, cy + uy * t
+    end
     local radius = math.max(minRadius, (vis._sr or 1) + 5)
-    local dx, dy = mx - vis._sx, my - vis._sy
+    local dx, dy = mx - sx, my - sy
     local d2 = dx * dx + dy * dy
     if d2 <= radius * radius and d2 < bestDist then best, bestDist = vis, d2 end
   end

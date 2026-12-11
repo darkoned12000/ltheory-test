@@ -118,6 +118,13 @@ local stationLayout = view:getLayoutPosition('station')
 check('authored layout coordinates are exposed to the camera controller',
   stationLayout and stationVis and near(stationLayout.x, stationVis.layoutX)
     and near(stationLayout.y, stationVis.layoutY))
+local relayVis = view.visById['relay']
+local hoverX = (stationVis._sx + relayVis._sx) * 0.5
+local hoverY = (stationVis._sy + relayVis._sy) * 0.5
+local hoveredEdge = view:edgeAt(owner, hoverX, hoverY, 4)
+check('Holo edge hover hit-tests the projected topology',
+  hoveredEdge ~= nil and hoveredEdge.a == 'station' and hoveredEdge.b == 'relay',
+  hoveredEdge and (tostring(hoveredEdge.a) .. ' -> ' .. tostring(hoveredEdge.b)))
 -- Ships are a free layer: their motion must glide and must never shove the
 -- connected places around.
 local beforeStation = view:getLayoutPosition('station')
@@ -187,6 +194,25 @@ check('real camera pan and zoom drive semantic zoom and projection',
     and near(stationVis._sx, ex) and near(stationVis._sy, ey),
   string.format('%.3f,%.3f', stationVis._sx, stationVis._sy))
 owner.pos.x, owner.pos.y, owner.zoom = 0, 0, 1
+
+-- Off-screen nodes draw as edge chevrons; they must be hit-testable there.
+owner.pos.x = 100000
+view:update(owner)
+local farVis = view.visById['station']
+if farVis and farVis._sx then
+  local cx, cy = 500, 400
+  local dx, dy = farVis._sx - cx, farVis._sy - cy
+  local d = math.sqrt(dx * dx + dy * dy)
+  if d > 1e-6 then
+    local ux, uy = dx / d, dy / d
+    local t = math.min(472 / math.max(1e-6, math.abs(ux)),
+      372 / math.max(1e-6, math.abs(uy)))
+    check('off-screen nodes are hit-testable at their edge chevron',
+      view:nodeAt(owner, cx + ux * t, cy + uy * t) ~= nil)
+  end
+end
+owner.pos.x = 0
+view:update(owner)
 
 owner.filter.rocks = false
 view:update(owner)

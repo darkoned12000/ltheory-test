@@ -24,20 +24,31 @@ end
 
 function Targeting.SurfaceGap (entity, ship)
   if not entity or not ship then return nil end
-  if ship.getMinDistance and entity.body then return ship:getMinDistance(entity) end
-  local ep = entity.getPos and entity:getPos()
-  local sp = ship.getPos and ship:getPos()
-  if not ep or not sp then return nil end
+  if entity.body and ship.body and ship.getMinDistance then
+    return ship:getMinDistance(entity)
+  end
+  -- Bodyless entities may override getPos (a wormhole does), but not every
+  -- one overrides getRadius -- so never call the rigid-body accessors blind.
+  local okE, ep = pcall(function () return entity.getPos and entity:getPos() end)
+  local okS, sp = pcall(function () return ship.getPos and ship:getPos() end)
+  if not (okE and ep and okS and sp) then return nil end
+  local okR, er = pcall(function () return entity.getRadius and entity:getRadius() or 0 end)
+  local okSR, sr = pcall(function () return ship.getRadius and ship:getRadius() or 0 end)
+  local radius = (okR and tonumber(er) or 0) + (okSR and tonumber(sr) or 0)
   local dx, dy, dz = ep.x - sp.x, ep.y - sp.y, ep.z - sp.z
-  local radius = (entity.getRadius and entity:getRadius() or 0)
-    + (ship.getRadius and ship:getRadius() or 0)
   return math.max(0, math.sqrt(dx*dx + dy*dy + dz*dz) - radius)
 end
 
 function Targeting.Radius (entity)
   if not entity then return 0 end
-  if entity.body and entity.body.getBoundingRadius then return entity.body:getBoundingRadius() end
-  return entity.getRadius and entity:getRadius() or 0
+  if entity.body and entity.body.getBoundingRadius then
+    return entity.body:getBoundingRadius()
+  end
+  if entity.getRadius then
+    local ok, radius = pcall(entity.getRadius, entity)
+    if ok and type(radius) == 'number' then return radius end
+  end
+  return 0
 end
 
 function Targeting.IsTargetable (entity)

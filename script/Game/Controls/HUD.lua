@@ -92,18 +92,25 @@ function HUD:pickTarget ()
     if target ~= playerShip and Targeting.IsTargetable(target) then
       local pos
       if target.body then target.body:getPos(scratchPos); pos = scratchPos
-      else pos = target:getPos() end
-      local radius = Targeting.Radius(target)
-      if not planes or Frustum.sphereVisible(planes, pos.x, pos.y, pos.z, radius * 1.15) then
-        local distance = Targeting.RaySphereDistance(
-          ray.px, ray.py, ray.pz, ray.dirx, ray.diry, ray.dirz,
-          pos.x, pos.y, pos.z, radius)
-        if distance and distance >= ray.tMin and distance <= ray.tMax
-           and (not bestDistance or distance < bestDistance) then
-          best, bestDistance = target, distance
+      else
+        local okP, p = pcall(target.getPos, target)
+        if okP then pos = p end
+      end
+      if not pos then goto continue end
+      do
+        local radius = Targeting.Radius(target)
+        if not planes or Frustum.sphereVisible(planes, pos.x, pos.y, pos.z, radius * 1.15) then
+          local distance = Targeting.RaySphereDistance(
+            ray.px, ray.py, ray.pz, ray.dirx, ray.diry, ray.dirz,
+            pos.x, pos.y, pos.z, radius)
+          if distance and distance >= ray.tMin and distance <= ray.tMax
+             and (not bestDistance or distance < bestDistance) then
+            best, bestDistance = target, distance
+          end
         end
       end
     end
+    ::continue::
   end
   return best
 end
@@ -149,7 +156,12 @@ function HUD:drawTargets (a)
       local disp = target.getOwnerDisposition and target:getOwnerDisposition(player) or 0
       local pos
       if target.body then target.body:getPos(scratchPos); pos = scratchPos
-      else pos = target:getPos() end
+      else
+        local okP, p = pcall(target.getPos, target)
+        if okP then pos = p end
+      end
+      if not pos then goto continue end
+      do
       local radius = Targeting.Radius(target)
       local culled = false
       if planes and disp >= 0 then
@@ -225,7 +237,9 @@ function HUD:drawTargets (a)
           end
         end
       end
+      end
     end
+    ::continue::
   end
 
   -- Stash the best lock candidate for controlTargetLock to consume (see

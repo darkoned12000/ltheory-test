@@ -54,6 +54,7 @@ stub('UI.HoloView', {
   Create = function (owner)
     return { update = function () end, draw = function () end,
       nodeAt = function () end,
+      edgeAt = function () return nil end,
       getSelectedNode = function () return owner.nodes[owner.focus] end }
   end,
 })
@@ -61,6 +62,7 @@ stub('UI.HoloInfoPanel', {
   Create = function (opts)
     local panel = { player = opts and opts.player }
     function panel:setSubject (node) self.subject = node end
+    function panel:setStatus (text) self.status = text end
     function panel:hide () self.subject = nil end
     function panel:containsPoint () return false end
     return panel
@@ -1042,6 +1044,38 @@ do
   ok(levelOk and currentGraph.galaxyLevel == true and #currentGraph.stack == 0
     and currentGraph.context == live and currentGraph._fitted == false,
     'V level changes clear stale remote-sector context and drill state')
+end
+
+-- 17. A drill that seeds only its own context backs out instead of blank -----
+do
+  local root = { hasChildren = function () return true end }
+  local empty = { id = 'empty', name = 'Empty', isContext = true,
+    getName = function () return 'Empty' end,
+    hasChildren = function () return true end }
+  local gone = { id = 'gone', isContext = true,
+    hasChildren = function () return true end }
+  local fake = {
+    children = function (ctx)
+      if ctx == gone then return {} end
+      local e = ctx == root and root or empty
+      return { { entity = e, major = true, cat = 'station',
+        x = 0, y = 0, r = 10, context = true } }
+    end,
+    links = function () return {} end,
+    drillable = function (e) return e == empty or e == gone end,
+  }
+  local g = NodeGraph.Create(root, { provider = fake, visualMode = 'holo' })
+  g.x, g.y = 0, 0
+  g.getRectGlobal = function () return 0, 0, 1000, 800 end
+  g:seedFromSystem()
+  ok(g:drillInto(empty) ~= false, 'blank-level: a drillable context opens')
+  g:seedFromSystem()
+  ok(#g.stack == 0 and g.context == root,
+    'blank-level: a level with nothing but its context steps back out')
+  ok(g:drillInto(gone) ~= false, 'blank-level: an empty context still opens')
+  g:seedFromSystem()
+  ok(#g.stack == 0 and g.context == root,
+    'blank-level: a context that seeds nothing steps back out')
 end
 
 print(string.format('\n[NodeGraph] %d checks, %d failure(s)', checks, failures))

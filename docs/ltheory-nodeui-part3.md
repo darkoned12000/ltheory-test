@@ -607,8 +607,9 @@ and reduced motion are supported; minimum hit radius stays 12 px.
   minor), max 48, measured text widths, below/above/right/left with ship-only
   vertical slots.
 - **Per-frame target:** provider seeding + layout lookup < 0.5 ms for a 200
-  node ship view; no allocation in the hot loop (scratch tables on the
-  provider, as `GraphProvider` already does).
+  node ship view; provider calls return a fresh list each time (no shared
+  scratch table, so a nested call cannot clobber an outer iteration) and the
+  hot loop is bounded by the node budget.
 - **Caching:** layout per `(profile, context, revision, viewport)`; previews
   per entity+mesh; text widths per text+size.
 - **Draw batching:** reuse the existing widget batches; per-node shader starts
@@ -821,6 +822,25 @@ are grouped into three waves so each can land and be reviewed on its own.
 | Fixed-pixel chrome | `fontScale` scales text but panel sizes, stat rows and grid rings do not | Small screens clip; a huge sector has an invisible grid |
 | Unbounded label cache | `textWidths` in `HoloRenderer` never prunes | Slow growth over long sessions |
 | Mirrored shader enums | `WidgetShader_Ring = 3`, `FieldPoint = 4` duplicated from C++ | Silent breakage if the enum moves |
+
+**Wave 1 status (landed):** live hover is wired, Backtick pops one level,
+the info card lays itself out around its content (two-column stats, six
+actions, overflow reported), providers no longer share a scratch table, the
+grid scales with the constellation, major nodes get off-screen chevrons that
+are also hit-testable, and Holo edges have a hover readout. The label-width
+cache is capped.
+
+**Follow-up (landed):** bodyless targets no longer reach rigid-body accessors
+(`Targeting.SurfaceGap` / `Targeting.Radius`, and the HUD target loops skip
+objects without a readable position), and a drill that seeds nothing -- or
+only its own context ring -- steps back out with a "Nothing to explore there"
+message instead of showing a blank level. The live Holo integration now
+selects every seeded node and asserts a real station preview, so both the
+crash and the missing-vector-image regressions are covered.
+
+**Still open from this table:** clickable breadcrumb, symbol key, region
+markers in Holo, gamepad, the `NodeGraph` split, UI scale and the mirrored
+shader constants.
 
 ### 12.2 Wave 1 — quick wins (low risk, high payoff)
 

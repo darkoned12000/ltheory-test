@@ -115,7 +115,6 @@ function Provider.Create (player, commands)
   local P = {
     player = player,
     commands = commands,
-    _units = {},
     contexts = {},
     revision = 0,
   }
@@ -605,8 +604,7 @@ function Provider.Create (player, commands)
   end
 
   function P.children (ctx, isRoot)
-    local out = P._units
-    for i = #out, 1, -1 do out[i] = nil end
+    local out = {}
     local target = P.root.target
 
     if ctx == P.root then
