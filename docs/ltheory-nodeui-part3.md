@@ -1,6 +1,6 @@
 # Limit Theory Reboot: Node UI Part 3 — Ship View and Interaction View
 
-**Status:** Phases 0–1 implemented on `nodeui3`, with the Ship View inventory, damage indicator and compact/translucent presentation from Phase 2 already in place; Phases 2–5 are proposals.
+**Status:** Phases 0–3 implemented on `nodeui3`; Phases 4–5 are proposals.
 **Date:** 2026-12-10.
 **Builds on:** `docs/ltheory-node-ui.md` (the node UI thesis) and
 `docs/ltheory-nodeui-part2.md` (the demo, the live F10 map, the provider
@@ -687,6 +687,19 @@ dispositions summary; assets list.
 Acceptance: cargo totals match `Cargo.Summary`; removing/adding cargo updates
 the view; relations read real `Player` fields.
 
+**Implemented on `nodeui3`:** the Ship root now carries Systems, Status,
+Inventory, Character, Relations and Assets. Cargo stacks drill into a per-item
+detail sheet (count, unit/total mass, energy density, anchor price and stack
+value, classification); Character reads the unified wallet
+(`ProgressionWallet.Balance/Destination`) for the balance, holder and storage
+kind; Relations lists every organisation standing on the `Player` with a
+signed value and attitude colour plus a dispositions summary that drills into
+the per-contact list; Assets enumerates `Player:iterAssets()` with type, live
+status, distance and relative bearing. All contexts read live data, so cargo,
+standing and disposition changes appear on the next frame. `tools/validate_ship_provider.lua`
+(39 checks) covers the contracts, including `Cargo.Summary` parity and live
+cargo mutation, and the Ship View integration drills every new context.
+
 ### Phase 3 — Interaction View, read-only + existing actions
 
 Deliver: `InteractionProvider`, target root with identity/status/systems/trade/
@@ -694,6 +707,19 @@ services/navigation; move `HoloCommands` behind `InteractionCommands`; keep
 Goto/Target/Scan/Mine/Dock/Travel/Trade/Factory.
 Acceptance: every existing map action still works from both entry points; range
 and validity reasons match the router.
+
+**Implemented on `nodeui3`:** `script/UI/InteractionProvider.lua` roots on the
+current target (a locked target, a map node chosen with Interact, or the docked
+station) and exposes Identity, Status, Systems, Trade, Services, Social and
+Navigation groups according to what the target actually has. Action nodes carry
+badges from `InteractionCommands:validate`, the same function `execute` runs
+first, so the UI cannot promise what the router will refuse. `HoloCommands` is
+now an alias of `InteractionCommands` (all historical IDs kept, plus
+`interact`); the map gained an Interact action and `O` toggles the view, with all
+node views mutually exclusive. Back at the root closes the view. Covered by
+`tools/validate_interaction_provider.lua`, extended command-router checks, and
+the headless `PHX_INTERACT_TEST` integration (station capabilities, trade
+drill-down, live refusal reason).
 
 ### Phase 4 — Transactions
 

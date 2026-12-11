@@ -31,6 +31,7 @@ local loaded, ShipProvider = pcall(require, 'UI.ShipProvider')
 check('ShipProvider module loads', loaded, ShipProvider)
 if not loaded then finish() end
 local ShipEquipment = require('Game.ShipEquipment')
+local Cargo = require('Game.Cargo')
 
 local turret = { id = 'turret_1', equipmentId = 'turret-mk2',
   hasHealth = function () return true end,
@@ -74,9 +75,11 @@ check('root context is a virtual drillable context',
   rootCtx and rootCtx.hasChildren() == true and rootCtx.label == 'Ship')
 
 local top = provider.children(rootCtx, true)
-check('ship root exposes systems, status and inventory', #top == 3
+check('ship root exposes systems, status, inventory, character, relations and assets', #top == 6
   and top[1].id == 'ship:systems' and top[2].id == 'ship:status'
-  and top[3].id == 'ship:inventory' and top[1].drillable == true)
+  and top[3].id == 'ship:inventory' and top[4].id == 'ship:character'
+  and top[5].id == 'ship:relations' and top[6].id == 'ship:assets'
+  and top[1].drillable == true)
 
 local systems = provider.contexts['ship:systems']
 local units = provider.children(systems, false)
@@ -141,6 +144,113 @@ check('cargo stacks show count, mass and energy',
   rawItems[1].info.stats[1].label == 'Count'
     and rawItems[1].info.stats[3].label == 'Total mass')
 
+-- Phase 2: item detail, character, relations and assets ----------------------
+local ironStack
+for i = 1, #rawItems do
+  if rawItems[i].item == Item.Iron then ironStack = rawItems[i] end
+end
+check('a cargo stack drills into an item detail context',
+  ironStack and ironStack.drillable == true and ironStack.contextId ~= nil
+    and provider.resolveContext(ironStack.contextId) ~= nil,
+  ironStack and ironStack.contextId)
+local itemCtx = provider.resolveContext(ironStack.contextId)
+local itemUnits = provider.children(itemCtx, false)
+local itemById = {}
+for i = 1, #itemUnits do itemById[itemUnits[i].id] = itemUnits[i] end
+check('item detail shows count, mass, energy and anchor value',
+  itemById['item:count'] and itemById['item:count'].info.stats[1].value == '10'
+    and itemById['item:mass'] and itemById['item:energy']
+    and itemById['item:price']
+    and itemById['item:price'].info.stats[1].value == '6 cr',
+  itemById['item:count'] and itemById['item:count'].info.stats[1].value)
+ship.inventory[Item.Iron] = 4
+local afterUnits = provider.children(itemCtx, false)
+local afterCount
+for i = 1, #afterUnits do
+  if afterUnits[i].id == 'item:count' then afterCount = afterUnits[i].info.stats[1].value end
+end
+check('item detail follows live cargo changes', afterCount == '4', afterCount)
+ship.inventory[Item.Iron] = 10
+local used, capacity, free = Cargo.Summary(ship)
+local invUnits2 = provider.children(provider.contexts['ship:inventory'], false)
+local capUnit = invUnits2[#invUnits2]
+check('cargo summary matches Cargo.Summary',
+  capUnit.info.stats[1].value == string.format('%.0f', used)
+    and capUnit.info.stats[2].value == string.format('%.0f', capacity)
+    and capUnit.info.stats[3].value == string.format('%.0f', free),
+  capUnit.info.stats[1].value .. '/' .. capUnit.info.stats[2].value)
+
+ship.credits = 12400
+ship.hasCredits = function (self, n) return (self.credits or 0) >= (n or 0) end
+ship.getCredits = function (self) return self.credits or 0 end
+local characterUnits = provider.children(provider.contexts['ship:character'], false)
+local credits = characterUnits[1]
+check('credits read the unified wallet balance',
+  credits.id == 'credit:balance'
+    and credits.info.stats[1].value == '12,400 cr'
+    and credits.info.stats[2].value == 'Credits component', credits.info.stats[1].value)
+
+player.organization = 'Traders Guild'
+player.organizationStanding = { ['Traders Guild'] = 12, ['Pirates'] = -30 }
+player.getOrganization = function (self) return self.organization end
+player.getOrganizationStanding = function (self, id)
+  return self.organizationStanding[id] or 0
+end
+local relationsUnits = provider.children(provider.contexts['ship:relations'], false)
+local orgById = {}
+for i = 1, #relationsUnits do orgById[relationsUnits[i].id] = relationsUnits[i] end
+check('organisation standing reads the real Player fields',
+  orgById['org:Traders Guild'] and orgById['org:Traders Guild'].info.stats[1].value == '+12'
+    and orgById['org:Pirates'] and orgById['org:Pirates'].info.stats[1].value == '-30'
+    and orgById['org:Traders Guild'].color.g > orgById['org:Traders Guild'].color.r,
+  orgById['org:Traders Guild'] and orgById['org:Traders Guild'].label)
+
+local contactA = { id = 'npc:a' }
+local contactB = { id = 'npc:b' }
+player.dispositions = { [contactA] = 0.8, [contactB] = -0.7 }
+relationsUnits = provider.children(provider.contexts['ship:relations'], false)
+local summary
+for i = 1, #relationsUnits do
+  if relationsUnits[i].id == 'disposition:summary' then summary = relationsUnits[i] end
+end
+check('dispositions summary counts real Player dispositions',
+  summary and summary.label == 'Dispositions (2)' and summary.drillable == true
+    and summary.info.stats[3].value == '1 / 1',
+  summary and summary.info.stats[2].value)
+local dispCtx = provider.resolveContext(summary.contextId)
+local dispUnits = provider.children(dispCtx, false)
+check('dispositions drill into the contact list with attitudes',
+  #dispUnits == 2 and dispUnits[1].info.subtitle ~= dispUnits[2].info.subtitle
+    and dispUnits[1].info.stats[2].value ~= 'Neutral',
+  tostring(#dispUnits))
+
+local assetShip = { id = 'asset_1', typeName = 'Fighter',
+  getRegistryName = function () return 'Fleet One' end,
+  getPos = function () return { x = 100, y = 0, z = 0 } end,
+  isAlive = function () return true end }
+ship.getPos = function () return { x = 0, y = 0, z = 0 } end
+ship.getForward = function () return { x = 1, y = 0, z = 0 } end
+player.iterAssets = function ()
+  local done = false
+  return function ()
+    if done then return nil end
+    done = true
+    return assetShip
+  end
+end
+local assetUnits = provider.children(provider.contexts['ship:assets'], false)
+check('assets list mirrors Player:iterAssets with type, status and bearing',
+  #assetUnits == 1 and assetUnits[1].id == 'asset:asset_1'
+    and assetUnits[1].label == 'Fleet One'
+    and assetUnits[1].info.stats[1].value == 'Fighter'
+    and assetUnits[1].info.stats[2].value == 'Operational'
+    and assetUnits[1].info.stats[4].value == 'FWD',
+  assetUnits[1] and assetUnits[1].info.stats[4] and assetUnits[1].info.stats[4].value)
+player.iterAssets = function () return function () return nil end end
+assetUnits = provider.children(provider.contexts['ship:assets'], false)
+check('an empty asset list still reads as a context',
+  #assetUnits == 1 and assetUnits[1].id == 'asset:none')
+
 local function isColor (c, r, g, b)
   return c ~= nil and math.abs(c.r - r) < 1e-6 and math.abs(c.g - g) < 1e-6
     and math.abs(c.b - b) < 1e-6
@@ -171,9 +281,10 @@ check('modules carry their socket-type color',
     and thrusterNode.color and thrusterNode.color.g > thrusterNode.color.r)
 
 local rootLinks = provider.links(rootCtx, { ['ship:systems'] = top[1],
-  ['ship:status'] = top[2], ['ship:inventory'] = top[3] })
-check('root links the hub to every context', #rootLinks == 3
-  and rootLinks[1].a == '__hub' and rootLinks[3].b == 'ship:inventory', tostring(#rootLinks))
+  ['ship:status'] = top[2], ['ship:inventory'] = top[3],
+  ['ship:character'] = top[4], ['ship:relations'] = top[5], ['ship:assets'] = top[6] })
+check('root links the hub to every context', #rootLinks == 6
+  and rootLinks[1].a == '__hub' and rootLinks[6].b == 'ship:systems', tostring(#rootLinks))
 local moduleLinks = provider.links(systems, systemsById)
 local linked = {}
 for i = 1, #moduleLinks do linked[moduleLinks[i].b] = moduleLinks[i].a end
@@ -189,8 +300,9 @@ check('a physical module is not a drill context', provider.drillable(turret) == 
 
 local categories, palette = provider.categories(), provider.palette()
 check('provider declares its categories and colors',
-  #categories == 5 and palette.module ~= nil and palette.hull ~= nil
-    and palette.stat ~= nil)
+  #categories == 9 and palette.module ~= nil and palette.hull ~= nil
+    and palette.stat ~= nil and palette.item ~= nil and palette.credit ~= nil
+    and palette.org ~= nil and palette.asset ~= nil)
 
 player.getControlling = function () return nil end
 player.getPrimaryShip = function () return nil end

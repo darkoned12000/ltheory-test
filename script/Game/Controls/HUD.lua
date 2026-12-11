@@ -991,9 +991,9 @@ function HUD:onUpdate (state)
     local graph = self.gameView and self.gameView.nodeGraph
     if graph then
       if not graph:isEnabled() then
-        -- One node view owns the screen at a time, exactly as with F10/I.
-        local ship = self.gameView.shipGraph
-        if ship and ship:isEnabled() then ship:disable() end
+        -- One node view owns the screen at a time, exactly as with F10/I/O.
+        local app = self:app()
+        if app and app.closeOtherNodeViews then app:closeOtherNodeViews(graph) end
         graph:toggleEnabled()
         graph:setGalaxyLevel(true)
       else

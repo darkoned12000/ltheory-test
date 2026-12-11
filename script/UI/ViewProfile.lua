@@ -319,7 +319,8 @@ function ViewProfile.Ship ()
     filterFor = function (cat)
       if cat == 'stat' then return 'status' end
       if cat == 'system' then return nil end
-      if cat == 'cargo' or cat == 'cargoGroup' then return 'inventory' end
+      if cat == 'cargo' or cat == 'cargoGroup' or cat == 'item' then return 'inventory' end
+      if cat == 'credit' or cat == 'org' or cat == 'asset' then return nil end
       return 'systems'
     end,
     layout = 'radial',
@@ -359,6 +360,38 @@ function ViewProfile.Ship ()
         vis.shape = 'planet'
       end
     end,
+  })
+end
+
+-- The Interaction View profile: one target, its capabilities and actions.
+function ViewProfile.Interaction ()
+  return ViewProfile.Create({
+    id = 'interaction', title = 'Interaction View', adapter = 'logical',
+    showTitle = true,
+    hints = '[Click/Enter] Select/Drill   [RMB drag] Tilt   [RMB] Back   '
+      .. '[MMB] Pan   [Wheel] Zoom   [Tab] Layout   [F1-F4] Filters',
+    filters = {
+      { id = 'target', label = 'Target', key = 'F1', default = true },
+      { id = 'systems', label = 'Systems', key = 'F2', default = true },
+      { id = 'trade', label = 'Trade', key = 'F3', default = true },
+      { id = 'navigation', label = 'Navigation', key = 'F4', default = true },
+    },
+    filterFor = function (cat)
+      if cat == 'identity' or cat == 'stat' or cat == 'service' or cat == 'social' then
+        return 'target'
+      end
+      if cat == 'module' or cat == 'socket' then return 'systems' end
+      if cat == 'trade' then return 'trade' end
+      if cat == 'nav' or cat == 'asset' then return 'navigation' end
+      return nil
+    end,
+    layout = 'radial',
+    hasGalaxyLevel = false,
+    viewScale = 0.72,
+    backgroundAlpha = 0.85,
+    isShipNode = function () return false end,
+    makesHub = function () return true end,
+    hubRadius = function () return 30 end,
   })
 end
 

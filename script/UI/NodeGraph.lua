@@ -220,6 +220,7 @@ function NodeGraph:seedFromSystem ()
         else n.drillable = self.provider.drillable(e) end
       end
       if u.contextId then n.contextId = u.contextId end
+      if u.interactionTarget then n.interactionTarget = u.interactionTarget end
       if u.filter then n.filter = u.filter end
       if u.layout then n.layout = u.layout end
       if u.layoutX then n.layoutX = u.layoutX end
@@ -610,9 +611,17 @@ end
 
 function NodeGraph:drillOut ()
   if #self.stack == 0 then
-    if self.visualMode == 'holo' and not self.galaxyLevel and self.profile.hasGalaxyLevel then
-      self:setGalaxyLevel(true)
-      return true
+    if self.visualMode == 'holo' and not self.galaxyLevel then
+      if self.profile.hasGalaxyLevel then
+        self:setGalaxyLevel(true)
+        return true
+      end
+      -- Views without a galaxy level (Ship, Interaction) close when Back is
+      -- pressed at their root, matching the map's "back out one level".
+      if self.profile.closeOnBackOut ~= false then
+        self:disable()
+        return true
+      end
     end
     return false
   end

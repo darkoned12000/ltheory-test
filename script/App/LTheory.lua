@@ -20,7 +20,7 @@ local Sector = require('Game.Region')
 local SectorGraph = require('Game.SectorGraph')
 local NpcPopulation = require('Game.NpcPopulation')
 local StartupPlacement = require('Game.StartupPlacement')
-local HoloCommands = require('Game.HoloCommands')
+local InteractionCommands = require('Game.InteractionCommands')
 
 local LTheory = Application()
 
@@ -121,6 +121,7 @@ function LTheory:generate ()
 
   for i = 1, 1 do
     local station = self.system:spawnStation()
+    self.sectorStation = station
   end
 
   -- The UNIVERSE: the sectors, and the jumpgates between them.
@@ -267,7 +268,10 @@ end
 
 function LTheory:onInit ()
   self.player = Entities.Player()
-  self.holoCommands = HoloCommands.Create(self)
+  self.commands = InteractionCommands.Create(self)
+  -- Back-compat: map code and older callers still say holoCommands.
+  self.holoCommands = self.commands
+  self.interactionCommands = self.commands
 
   -- THE VERSION IS THE COMMIT COUNT.
   --
@@ -693,6 +697,53 @@ function LTheory:onInit ()
   self.shipGraph.gameView = self.gameView
   self.gameView.shipGraph = self.shipGraph
   self.gameView:add(self.shipGraph, false)
+
+  -- The Interaction View: a THIRD instance, rooted at whatever the player is
+  -- interacting with. 'O' toggles it; the map's Interact action opens it too.
+  self.interactionProvider = UI.InteractionProvider.Create(self.player, self.commands)
+  self.interactionGraph = UI.NodeGraph.Create(self.interactionProvider.rootContext(), {
+    focusEntity = self.player and self.player:getControlling(),
+    player = self.player,
+    provider = self.interactionProvider,
+    commands = self.commands,
+    profile = UI.ViewProfile.Interaction(),
+    visualMode = 'holo',
+    holoPitch = self.nodeGraph.holoPitch,
+  })
+  self.interactionGraph.gameView = self.gameView
+  self.gameView.interactionGraph = self.interactionGraph
+  self.gameView:add(self.interactionGraph, false)
+end
+
+-- One node view owns the screen at a time.
+function LTheory:closeOtherNodeViews (keep)
+  local views = { self.nodeGraph, self.shipGraph, self.interactionGraph }
+  for i = 1, #views do
+    local graph = views[i]
+    if graph and graph ~= keep and graph:isEnabled() then graph:disable() end
+  end
+end
+
+-- Root the Interaction View at `target` (a locked target, a map node's entity,
+-- a station) and bring it up. A nil target still opens the view, with an
+-- explanatory placeholder, so the key is never a silent no-op.
+function LTheory:openInteraction (target)
+  if not self.interactionGraph then return false end
+  local ship = self.player and self.player:getControlling()
+  if not target and ship and ship.getTarget then target = ship:getTarget() end
+  if not target and ship and ship.getParent then
+    local parent = ship:getParent()
+    if parent and parent.hasDockable and parent:hasDockable() then target = parent end
+  end
+  self:closeOtherNodeViews(self.interactionGraph)
+  self.interactionProvider.setTarget(target)
+  if self.interactionGraph:isEnabled() then
+    self.interactionGraph:onEnable()
+  else
+    self.interactionGraph:enable()
+    self.interactionGraph:completeFade()
+  end
+  return true
 end
 
 function LTheory:onInput ()
@@ -1945,6 +1996,7 @@ function LTheory:onUpdate (dt)
   self.canvas:update(dt)
   self:updateHoloLiveTest(dt)
   self:updateShipViewTest(dt)
+  self:updateInteractionTest(dt)
 end
 
 -- Headless smoke test for the Ship View (PHX_SHIPVIEW_TEST=1): open the node
@@ -1980,6 +2032,10 @@ function LTheory:updateShipViewTest (dt)
     local count = 0
     for _ in pairs(self.shipGraph.nodes) do count = count + 1 end
     if count == 0 then fail('ship view seeded no nodes') return end
+    for _, id in ipairs({ 'ship:systems', 'ship:status', 'ship:inventory',
+      'ship:character', 'ship:relations', 'ship:assets' }) do
+      if not self.shipGraph.nodes[id] then fail('ship root is missing ' .. id) return end
+    end
     if not self.canvas.showCursor then fail('ship view cursor is hidden') return end
     local systems = self.shipGraph.nodes['ship:systems']
     if not systems or not self.shipGraph:tryDrill(systems) then
@@ -2035,8 +2091,139 @@ function LTheory:updateShipViewTest (dt)
     if stats == 0 then fail('status context has no stats') return end
     printf('[SHIPVIEW] PASS: %d status stats', stats)
     self.__holoCaptureRequested = true
+    if not self.shipGraph:drillOut() then fail('could not leave ship status') return end
+
+    -- Phase 2 contexts: each must drill and seed at least its own nodes.
+    -- Nodes re-seed on the NEXT graph update, so drive the provider
+    -- directly here instead of reading a graph that has not caught up yet.
+    for _, id in ipairs({ 'ship:inventory', 'ship:character',
+      'ship:relations', 'ship:assets' }) do
+      local ctx = self.shipProvider.contexts[id]
+      if not ctx or not self.shipGraph:drillInto(ctx, true) then
+        fail('could not drill into ' .. id) return
+      end
+      local units = self.shipProvider.children(ctx, false)
+      if #units == 0 then fail(id .. ' seeded no nodes') return end
+      if not self.shipGraph:drillOut() then fail('could not leave ' .. id) return end
+    end
+    printf('[SHIPVIEW] PASS: character, relations, assets and inventory drill')
+
+    -- Cargo stack -> item detail, when the dev sector's hold has anything.
+    local invCtx = self.shipProvider.contexts['ship:inventory']
+    if invCtx and self.shipGraph:drillInto(invCtx, true) then
+      local groupCtx
+      local units = self.shipProvider.children(invCtx, false)
+      for i = 1, #units do
+        local u = units[i]
+        if u.cat == 'cargoGroup' and u.contextId then
+          groupCtx = self.shipProvider.contexts[u.contextId]
+          break
+        end
+      end
+      if groupCtx and self.shipGraph:drillInto(groupCtx, true) then
+        local stackCtx
+        units = self.shipProvider.children(groupCtx, false)
+        for i = 1, #units do
+          local u = units[i]
+          if u.cat == 'cargo' and u.contextId then
+            stackCtx = self.shipProvider.contexts[u.contextId]
+            break
+          end
+        end
+        if stackCtx and self.shipGraph:drillInto(stackCtx, true) then
+          local detail = self.shipProvider.children(stackCtx, false)
+          local items = 0
+          for i = 1, #detail do
+            if detail[i].cat == 'item' then items = items + 1 end
+          end
+          if items == 0 then fail('cargo item detail seeded no nodes') return end
+          printf('[SHIPVIEW] PASS: cargo item detail seeded %d nodes', items)
+          self.shipGraph:drillOut()
+        end
+        self.shipGraph:drillOut()
+      end
+      self.shipGraph:drillOut()
+    end
+
     self.shipGraph:disable()
     printf('[SHIPVIEW] ALL CHECKS PASSED')
+    self:quit()
+  end
+end
+
+-- Headless smoke test for the Interaction View (PHX_INTERACT_TEST=1): open it
+-- on the sector station, verify the capability groups its components expose,
+-- drill the trade group and confirm the router refuses a buy while undocked.
+function LTheory:updateInteractionTest (dt)
+  if not os.getenv('PHX_INTERACT_TEST') or self.__interactFailed then return end
+  self.__interactT = (self.__interactT or 0) + dt
+  local t = self.__interactT
+  local function fail (message)
+    self.__interactFailed = true
+    printf('[INTERACT] FAIL: ' .. message)
+    self:quit()
+  end
+  if self.__interactStage == nil and t >= 2.0 then
+    self.__interactStage = 1
+    if self.menu then self.menu:close(); self.menu:completeFade() end
+  elseif self.__interactStage == 1 and t >= 3.0 then
+    self.__interactStage = 2
+    local station = self.sectorStation
+    if not station then fail('no sector station') return end
+    self:openInteraction(station)
+    if not self.interactionGraph:isEnabled() then
+      fail('interaction view did not open') return
+    end
+    if self.interactionGraph.profile.id ~= 'interaction' then
+      fail('interaction graph is not using the interaction profile') return
+    end
+    local units = self.interactionProvider.children(self.interactionProvider.rootContext(), true)
+    local found = {}
+    for i = 1, #units do found[units[i].id] = true end
+    for _, id in ipairs({ 'group:identity', 'group:status', 'group:navigation' }) do
+      if not found[id] then fail('root is missing ' .. id) return end
+    end
+    if station.hasMarket and station:hasMarket() and not found['group:trade'] then
+      fail('station market did not expose the trade group') return
+    end
+    if station.hasDockable and station:hasDockable() and not found['group:services'] then
+      fail('dockable station did not expose services') return
+    end
+    printf('[INTERACT] PASS: interaction view opened on %s with %d groups',
+      tostring((station.getRegistryName and station:getRegistryName(false)) or 'station'), #units)
+    self.__holoCaptureRequested = true
+  elseif self.__interactStage == 2 and t >= 4.0 then
+    self.__interactStage = 3
+    local count = 0
+    for _ in pairs(self.interactionGraph.nodes) do count = count + 1 end
+    if count == 0 then fail('interaction graph seeded no nodes') return end
+    local trade = self.interactionGraph.nodes['group:trade']
+    if trade and not self.interactionGraph:tryDrill(trade) then
+      fail('could not drill into trade') return
+    end
+    printf('[INTERACT] PASS: graph seeded %d root nodes', count)
+  elseif self.__interactStage == 3 and t >= 5.0 then
+    self.__interactStage = 4
+    local tradeCtx = self.interactionProvider.contexts['interact:trade']
+    if tradeCtx then
+      local units = self.interactionProvider.children(tradeCtx, false)
+      local sample
+      for i = 1, #units do
+        if units[i].actions and units[i].actions[1] then sample = units[i]; break end
+      end
+      if not sample then fail('trade group exposed no actions') return end
+      local action = sample.actions[1]
+      local ok, why = self.commands:validate(action, sample)
+      local ship = self.player:getControlling()
+      local docked = ship and ship.getParent and ship:getParent() == sample.interactionTarget
+      if not docked and ok then fail('trade action allowed while undocked') return end
+      if not ok and (not why or why == '') then fail('refused action had no reason') return end
+      printf('[INTERACT] PASS: %s -> %s (%s)', tostring(action.id),
+        tostring(ok), tostring(why))
+      self.interactionGraph:drillOut()
+    end
+    self.interactionGraph:disable()
+    printf('[INTERACT] ALL CHECKS PASSED')
     self:quit()
   end
 end

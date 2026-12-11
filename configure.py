@@ -183,6 +183,7 @@ def run_npc_tests():
                 os.path.join('tools', 'validate_holo_view.lua'),
                 os.path.join('tools', 'validate_view_profile.lua'),
                 os.path.join('tools', 'validate_ship_provider.lua'),
+                os.path.join('tools', 'validate_interaction_provider.lua'),
                 os.path.join('tools', 'validate_holo_commands.lua'),
                 os.path.join('tools', 'validate_holo_info.lua'),
                 os.path.join('tools', 'validate_holo_demo.lua'),
@@ -429,6 +430,41 @@ def run_ship_view_integration_test():
     return 0
 
 
+def run_interaction_integration_test():
+    exe = 'bin/lt64.exe' if os.name == 'nt' else 'bin/lt64r'
+    if not os.path.exists(exe):
+        print('[configure.py] No game binary found - skipping Interaction View integration test')
+        return 0
+    print('[configure.py] Running Interaction View integration test')
+    env = dict(os.environ)
+    env['PHX_MUTE'] = '1'
+    env['PHX_WINDOWED'] = '1'
+    env['PHX_FIXED_SIZE'] = '1280,800'
+    env['PHX_FIXED_DT'] = '0.016'
+    env['PHX_INTERACT_TEST'] = '1'
+    out = ''
+    returncode = None
+    try:
+        p = subprocess.run([exe, 'LTheory'], env=env, timeout=60,
+                          capture_output=True, text=True)
+        returncode = p.returncode
+        out = (p.stdout or '') + (getattr(p, 'stderr', '') or '')
+    except subprocess.TimeoutExpired as e:
+        for raw in (e.stdout, e.stderr):
+            if raw is not None:
+                out += raw.decode('utf-8', 'replace') if isinstance(raw, bytes) else str(raw)
+    if returncode != 0 or '[INTERACT] FAIL:' in out \
+            or '[INTERACT] ALL CHECKS PASSED' not in out:
+        print('[configure.py] Interaction View integration test FAILED')
+        print(out[-1200:])
+        return 1
+    for line in out.splitlines():
+        if '[INTERACT]' in line:
+            print(line)
+    print('[configure.py] Interaction View integration test PASSED')
+    return 0
+
+
 def run_holo_runner_tests():
     print('[configure.py] Validating Holo integration runner status contracts')
     exe = os.path.join('tools', 'validate_holo_runner.py')
@@ -478,6 +514,7 @@ def run_tests():
     result |= run_holo_integration_test()
     result |= run_holo_live_integration_test()
     result |= run_ship_view_integration_test()
+    result |= run_interaction_integration_test()
     return result
 
 def validate_shaders():

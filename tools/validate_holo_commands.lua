@@ -167,4 +167,34 @@ ok, why = navCommands:cancelNavigation(true)
 check('braked navigation cancellation leaves a Stop action above prior work',
   ok and #navShip.actions == 2 and navShip:getCurrentAction():getName() == 'Stop')
 
+-- validate() is the one answer the Interaction View badges mirror and execute
+-- repeats, so the two can never disagree.
+ship.getParent = function () return nil end
+station.gap = 100
+local vok, vwhy = commands:validate({ id = 'dock' }, stationNode)
+check('validate accepts an in-range dock', vok == true, vwhy)
+station.gap = 1000
+vok, vwhy = commands:validate({ id = 'dock' }, stationNode)
+check('validate matches the execute range policy', vok == false and vwhy == rangeReason)
+local beforePush = #pushed
+local eok, ewhy = commands:execute({ id = 'dock' }, stationNode)
+check('execute repeats the validation instead of trusting the badge',
+  eok == false and ewhy == rangeReason and #pushed == beforePush)
+station.gap = 100
+vok, vwhy = commands:validate({ id = 'trade' }, stationNode)
+check('validate mirrors the dock-required trade reason',
+  vok == false and vwhy == 'Dock to trade.')
+beforePush = #pushed
+vok, vwhy = commands:validate({ id = 'scan' }, node)
+check('validate never pushes actions', vok == true and #pushed == beforePush, vwhy)
+vok, vwhy = commands:validate({ id = 'hail' }, stationNode)
+check('an unavailable action carries the reason the UI shows',
+  vok == false and vwhy == 'Communications are not available yet.')
+
+local opened, openedTarget = 0, nil
+app.openInteraction = function (_, target) opened, openedTarget = opened + 1, target end
+local iok = commands:execute({ id = 'interact' }, stationNode)
+check('interact opens the Interaction View for the target',
+  iok and opened == 1 and openedTarget == station)
+
 finish()

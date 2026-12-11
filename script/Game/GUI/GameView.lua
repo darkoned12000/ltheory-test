@@ -1435,10 +1435,25 @@ function GameView:onUpdate (state)
       self.__lastShipViewToggle = now
       if self.shipGraph then
         -- One node view owns the screen at a time.
-        if not self.shipGraph:isEnabled() and self.nodeGraph and self.nodeGraph:isEnabled() then
-          self.nodeGraph:disable()
+        if not self.shipGraph:isEnabled() and self.ltheory
+          and self.ltheory.closeOtherNodeViews then
+          self.ltheory:closeOtherNodeViews(self.shipGraph)
         end
         self.shipGraph:toggleEnabled()
+      end
+    end
+  end
+
+  if Input.GetPressed(Button.Keyboard.O) then
+    local now = os.clock()
+    if not self.__lastInteractionToggle or now - self.__lastInteractionToggle > 0.2 then
+      self.__lastInteractionToggle = now
+      if self.interactionGraph then
+        if self.interactionGraph:isEnabled() then
+          self.interactionGraph:disable()
+        elseif self.ltheory and self.ltheory.openInteraction then
+          self.ltheory:openInteraction()
+        end
       end
     end
   end
@@ -1448,8 +1463,9 @@ function GameView:onUpdate (state)
     if not self.__lastMapToggle or now - self.__lastMapToggle > 0.2 then
       self.__lastMapToggle = now
       if self.nodeGraph then
-        if not self.nodeGraph:isEnabled() and self.shipGraph and self.shipGraph:isEnabled() then
-          self.shipGraph:disable()
+        if not self.nodeGraph:isEnabled() and self.ltheory
+          and self.ltheory.closeOtherNodeViews then
+          self.ltheory:closeOtherNodeViews(self.nodeGraph)
         end
         self.nodeGraph:toggleEnabled()
       end

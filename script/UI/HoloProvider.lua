@@ -82,6 +82,7 @@ function Provider.Actions (node, player)
   if node.children and #node.children > 0 then add('drill', 'Inspect') end
   if Targeting.IsTargetable(e) then
     add('goto', 'Goto', true)
+    add('interact', 'Interact', true)
     local isStation = (e.hasDockable and e:hasDockable())
       or (e.hasMarket and e:hasMarket()) or (e.hasFactory and e:hasFactory())
     if not isStation then add('target', 'Target', true) end
