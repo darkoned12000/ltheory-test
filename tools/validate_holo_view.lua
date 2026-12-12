@@ -338,6 +338,8 @@ shipOwner = {
   stack = {}, focus = 'ship:hull', focusEntity = hullEntity,
   pos = { x = 0, y = 0 }, zoom = 1, _zFit = 1, holoPitch = 0,
   filter = { systems = true, status = true, inventory = true },
+  categories = { { id = 'hull', label = 'Hull', shape = 'ring' } },
+  palette = { hull = { r = 1, g = 0.8, b = 0.25, a = 1 } },
   getRectGlobal = function () return 0, 0, 1000, 800 end,
   isHidden = function (_, n)
     return ViewProfile.hiddenFor(shipProfile, shipOwner.filter, n.cat, n)
@@ -355,6 +357,9 @@ check('ship view presents its own title and legend',
   captured.title == 'Ship Informational View' and captured.showTitle == true
     and captured.hints and captured.hints:find('F1-F3', 1, true) ~= nil,
   tostring(captured.title))
+check('ship view passes its accent, legend policy and categories to the renderer',
+  captured.accent ~= nil and captured.showLegend == true
+    and captured.categories and #captured.categories == 1)
 shipOwner.filter.systems = false
 shipView:update(shipOwner)
 shipView:draw(shipOwner)

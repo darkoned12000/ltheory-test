@@ -131,6 +131,29 @@ end
 check('modifier tooltips stay inside the widget vertically', tooltipClamped)
 check('numeric editor errors are visible', editErrorVisible)
 
+texts = {}
+graph.showLegend = true
+graph.showTitle = true
+graph.title = 'Accent Title'
+graph.accent = { r = 1.0, g = 0.5, b = 0.2, a = 1.0 }
+graph.categories = {
+  { id = 'station', label = 'Place', shape = 'ring' },
+  { id = 'ship', label = 'Ship', shape = 'diamond' },
+}
+graph.activeNodes[1].data.cat = 'station'
+graph.activeNodes[2].data.cat = 'ship'
+Renderer.Create():draw(graph)
+local placeLegend, shipLegend, accentTitle = false, false, false
+for i = 1, #texts do
+  local t = texts[i]
+  if t[2] == 'Place' then placeLegend = true end
+  if t[2] == 'Ship' then shipLegend = true end
+  if t[2] == 'Accent Title' and t[8] == 1.0 and t[9] == 0.5 then accentTitle = true end
+end
+check('legend explains only the categories present in the level',
+  placeLegend and shipLegend)
+check('the profile accent colours the view title', accentTitle)
+
 testRenderer.fontScale = 1.5
 testRenderer:draw(graph)
 local scaledText = false

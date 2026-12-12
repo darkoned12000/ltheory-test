@@ -251,6 +251,7 @@ function Renderer:draw (graph, focus, active)
   local vx, vy, vsx, vsy = graph:getRectGlobal()
   local time = Engine.GetTime()
   local fontScale = self.fontScale or 1
+  local accent = graph.accent or CYAN
   ClipRect.PushCombined(vx, vy, vsx, vsy)
 
   local bgAlpha = graph.backgroundAlpha or 1
@@ -523,7 +524,7 @@ function Renderer:draw (graph, focus, active)
 
   if hub and visible(hub, vx, vy, vsx, vsy, 120) then
     ring(hub._sx, hub._sy, hub._sr, HUB)
-    ring(hub._sx, hub._sy, math.max(2, hub._sr * 0.32), CYAN, 3)
+    ring(hub._sx, hub._sy, math.max(2, hub._sr * 0.32), accent, 3)
     DrawEx.TextAlpha('Exo2Bold', tostring(hub.label or contextName(graph.context, 'Context')), fontSize(15, fontScale),
       hub._sx - 120, hub._sy - hub._sr - 24, 240, 20,
       0.85, 0.95, 1.0, 0.95, 0.5, 0)
@@ -671,7 +672,7 @@ function Renderer:draw (graph, focus, active)
   local pathY = vy + 16
   if graph.showTitle and graph.title then
     DrawEx.TextAlpha('Exo2Bold', tostring(graph.title), fontSize(18, fontScale),
-      vx + 20, vy + 12, vsx - 40, 24, 0.85, 0.95, 1.0, 1.0, 0, 0)
+      vx + 20, vy + 12, vsx - 40, 24, accent.r, accent.g, accent.b, 1.0, 0, 0)
     pathY = vy + 40
   end
   local path = { graph.contextLabel or contextName(graph.context, 'Universe') }
@@ -690,6 +691,44 @@ function Renderer:draw (graph, focus, active)
     DrawEx.TextAlpha('Exo2Bold', 'MOCK DATA / VISUAL PROTOTYPE', fontSize(12, fontScale),
       vx + 20, vy + 44, 360, 18, 1.0, 0.65, 0.25, 0.85, 0, 0)
   end
+  -- Category key: only the categories actually present in this level, so
+  -- the legend explains the picture instead of listing the whole vocabulary.
+  if graph.showLegend and graph.categories then
+    local present = {}
+    for i = 1, #graph.activeNodes do
+      local data = graph.activeNodes[i].data
+      if data and data.cat then present[data.cat] = true end
+    end
+    if graph.hubVis and graph.hubVis.data and graph.hubVis.data.cat then
+      present[graph.hubVis.data.cat] = true
+    end
+    local entries = {}
+    for i = 1, #graph.categories do
+      local category = graph.categories[i]
+      if present[category.id] then entries[#entries + 1] = category end
+      if #entries >= 6 then break end
+    end
+    for i = 1, #entries do
+      local category = entries[i]
+      local color = (graph.palette and graph.palette[category.id])
+        or category.color or accent
+      local gx, gy = vx + 24, vy + vsy - 52 - (i - 1) * 16
+      if category.shape == 'dot' then
+        softDot(gx, gy, 5, color)
+      elseif category.shape == 'diamond' then
+        diamond(gx, gy, 4, color)
+      elseif category.shape == 'planet' then
+        ring(gx, gy, 4, color)
+        softDot(gx, gy, 3, PLANET_CORE)
+      else
+        ring(gx, gy, 4, color)
+      end
+      DrawEx.TextAlpha('Share', tostring(category.label or category.id),
+        fontSize(11, fontScale), gx + 10, gy - 7, 140, 14,
+        0.65, 0.82, 0.95, 0.85, 0, 0)
+    end
+  end
+
   local hint
   if graph.mock then
     hint = '[Click/Enter/A] Drill   [RMB/Backspace/X1/B] Back   [MMB] Pan   [Wheel] Zoom   [Arrows/RMB] Tilt   [F1/F2/F3] 0/15/25 deg   [Tab] Layout'

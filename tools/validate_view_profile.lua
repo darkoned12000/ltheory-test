@@ -103,6 +103,10 @@ check('ship profile is compact and translucent',
     and shipProfile.viewScale < 1 and shipProfile.backgroundAlpha < 1)
 check('ship profile presents a titled instrument',
   shipProfile.title == 'Ship Informational View' and shipProfile.showTitle == true)
+check('each view has its own accent and legend policy',
+  shipProfile.accent ~= nil and shipProfile.showLegend == true
+    and ViewProfile.Interaction().accent.r > shipProfile.accent.r
+    and ViewProfile.Map().showLegend == false)
 check('a node can name its own filter',
   ViewProfile.hiddenFor(shipProfile, { inventory = false }, 'system',
     { filter = 'inventory' }) == true

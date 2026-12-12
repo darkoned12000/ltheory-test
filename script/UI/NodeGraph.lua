@@ -265,9 +265,18 @@ function NodeGraph:seedFromSystem ()
         if restoring then
           self.zoom = clampZoom(restoring.zoom)
           self.pos = Vec2f(restoring.pos.x, restoring.pos.y)
+          self._fitEase = nil
         else
-          self.pos = Vec2f(0, 0)
-          self.zoom = 1
+          -- Ease into the fit instead of snapping: entering a level should
+          -- read as the constellation opening, not as a jump cut. User camera
+          -- input cancels the ease (see onInput).
+          local toX, toY, toZoom = 0, 0, 1
+          if self.pos.x ~= toX or self.pos.y ~= toY or self.zoom ~= toZoom then
+            self._fitEase = { fromX = self.pos.x, fromY = self.pos.y,
+              fromZoom = self.zoom, toX = toX, toY = toY, toZoom = toZoom, t = 0 }
+          else
+            self._fitEase = nil
+          end
         end
         self._zFit = (restoring and restoring.frame and restoring.frame.zFit) or 1
         self.targetZoom = nil
@@ -465,6 +474,15 @@ function NodeGraph:onUpdate (state)
     -- Lerp live nodes toward their targets (ships glide, banks sit still).
     local dt = math.max(1e-6, state.dt or 0.016)
     local k = 1 - math.exp(-8 * dt)
+    if self._fitEase then
+      local ease = self._fitEase
+      ease.t = math.min(1, ease.t + dt / 0.28)
+      local s = ease.t * ease.t * (3 - 2 * ease.t)
+      self.pos.x = ease.fromX + (ease.toX - ease.fromX) * s
+      self.pos.y = ease.fromY + (ease.toY - ease.fromY) * s
+      self.zoom = ease.fromZoom + (ease.toZoom - ease.fromZoom) * s
+      if ease.t >= 1 then self._fitEase = nil end
+    end
     for _, n in pairs(self.nodes) do
       if n.tx and (n.x ~= n.tx or n.y ~= n.ty) then
         n.x = n.x + (n.tx - n.x) * k
@@ -1634,6 +1652,17 @@ end
 
 function NodeGraph:onInput (state)
   local dt = math.max(1e-6, state.dt)
+
+  -- Any camera input takes over from the entry fit immediately.
+  if self._fitEase then
+    local moving = Input.GetDown(Button.Mouse.Left) or Input.GetDown(Button.Mouse.Right)
+      or Input.GetMouseScroll().y ~= 0
+      or Input.GetValue(Button.Keyboard.Left) ~= 0
+      or Input.GetValue(Button.Keyboard.Right) ~= 0
+      or Input.GetValue(Button.Keyboard.Up) ~= 0
+      or Input.GetValue(Button.Keyboard.Down) ~= 0
+    if moving then self._fitEase = nil end
+  end
 
   -- HOVER IS VIEW STATE, not an action: track it even while a child widget
   -- owns the keyboard. The renderer reads hoveredId for hot beams, label

@@ -102,6 +102,8 @@ function ViewProfile.Create (spec)
     viewScale = spec.viewScale,
     backgroundAlpha = spec.backgroundAlpha,
     showTitle = spec.showTitle == true,
+    showLegend = spec.showLegend == true,
+    accent = spec.accent,
     onAction = spec.onAction,
   }
   self.categoryById = indexBy(self.categories, 'id')
@@ -172,6 +174,7 @@ function ViewProfile.Map ()
     },
     edgeFilter = 'routes',
     hasGalaxyLevel = true,
+    accent = { r = 0.30, g = 0.72, b = 1.00, a = 0.95 },
     filterFor = function (cat)
       if cat == 'ship' then return 'ships' end
       if cat == 'rock' then return 'rocks' end
@@ -309,6 +312,8 @@ function ViewProfile.Ship ()
   return ViewProfile.Create({
     id = 'ship', title = 'Ship Informational View', adapter = 'logical',
     showTitle = true,
+    showLegend = true,
+    accent = { r = 0.42, g = 0.95, b = 0.74, a = 0.95 },
     hints = '[Click/Enter] Inspect/Drill   [RMB drag] Tilt   [RMB] Back   '
       .. '[MMB] Pan   [Wheel] Zoom   [Tab] Layout   [F1-F3] Filters',
     filters = {
@@ -368,6 +373,8 @@ function ViewProfile.Interaction ()
   return ViewProfile.Create({
     id = 'interaction', title = 'Interaction View', adapter = 'logical',
     showTitle = true,
+    showLegend = true,
+    accent = { r = 1.00, g = 0.78, b = 0.34, a = 0.95 },
     hints = '[Click/Enter] Select/Drill   [RMB drag] Tilt   [RMB] Back   '
       .. '[MMB] Pan   [Wheel] Zoom   [Tab] Layout   [F1-F4] Filters',
     filters = {

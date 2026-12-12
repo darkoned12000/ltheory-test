@@ -838,9 +838,8 @@ message instead of showing a blank level. The live Holo integration now
 selects every seeded node and asserts a real station preview, so both the
 crash and the missing-vector-image regressions are covered.
 
-**Still open from this table:** clickable breadcrumb, symbol key, region
-markers in Holo, gamepad, the `NodeGraph` split, UI scale and the mirrored
-shader constants.
+**Still open from this table:** clickable breadcrumb, region markers in Holo,
+gamepad, the `NodeGraph` split, UI scale and the mirrored shader constants.
 
 ### 12.2 Wave 1 — quick wins (low risk, high payoff)
 
@@ -859,6 +858,12 @@ shader constants.
 7. **Legend from the profile** (`profile.categories` shape/colour chips).
 8. **Per-view accent colour**, so Ship, Interaction and Map read as siblings
    with distinct identities.
+
+**Wave 1 landed:** all eight items above are implemented on `nodeui3` --
+hover is wired, Backtick pops once, the info card lays itself out from its
+content, the grid follows the constellation, off-screen chevrons are drawn and
+hit-testable, Holo level entry eases into the fit (cancelled by camera input),
+and the renderer draws a category legend plus the profile's accent colour.
 
 ### 12.3 Wave 2 — the "wow" features
 

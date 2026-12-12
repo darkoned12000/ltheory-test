@@ -1078,5 +1078,36 @@ do
     'blank-level: a context that seeds nothing steps back out')
 end
 
+-- 18. Holo fit eases in and yields to user input ------------------------------
+do
+  local root = { hasChildren = function () return true end }
+  local fake = {
+    children = function () return {
+      { id = 'root:1', entity = root, major = true, cat = 'station', x = 100, y = 0, r = 10 } }
+    end,
+    links = function () return {} end,
+    drillable = function () return false end,
+  }
+  local g = NodeGraph.Create(root, { provider = fake, visualMode = 'holo' })
+  g.x, g.y = 0, 0
+  g.getRectGlobal = function () return 0, 0, 1000, 800 end
+  g.pos.x, g.pos.y, g.zoom = 400, 200, 2
+  g._fitted = false
+  g:seedFromSystem()
+  ok(g._fitEase ~= nil and g.pos.x == 400,
+    'fit easing: a new level starts from the previous camera (ease='
+      .. tostring(g._fitEase ~= nil) .. ' pos=' .. tostring(g.pos.x) .. ')')
+  for _ = 1, 24 do g:onUpdate({ dt = 0.016 }) end
+  ok(g._fitEase == nil and math.abs(g.pos.x) < 1e-6 and math.abs(g.zoom - 1) < 1e-6,
+    'fit easing: the camera settles on the fit')
+  g.pos.x, g.pos.y, g.zoom = 400, 200, 2
+  g._fitted = false
+  g:seedFromSystem()
+  _G.__input.down = true
+  g:onInput({ dt = 0.016 })
+  _G.__input.down = false
+  ok(g._fitEase == nil, 'fit easing: camera input takes over immediately')
+end
+
 print(string.format('\n[NodeGraph] %d checks, %d failure(s)', checks, failures))
 os.exit(failures == 0 and 0 or 1)
